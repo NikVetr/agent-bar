@@ -14,6 +14,7 @@ from pathlib import Path
 
 from agent_bar.state import Ledger, project_names
 from agent_bar.providers import Background, Tail, queue_snapshot
+from agent_bar import hook
 
 
 class TrackerTests(unittest.TestCase):
@@ -181,7 +182,9 @@ class TrackerTests(unittest.TestCase):
                         {'key': 'codex:c', 'provider': 'codex', 'id': 'c', 'target': {'kind': 'window'}}]
         for key in ['claude:a', 'codex:b', 'codex:c']: self.ledger.event(key, 'limit', 140)
         queued = []
-        with unittest.mock.patch.object(messages, 'codex_queue', lambda thread, text: queued.append((thread, text))):
+        # Moments after the stop, so the note on a long stop does not apply.
+        with unittest.mock.patch.object(messages, 'codex_queue', lambda thread, text: queued.append((thread, text))), \
+                unittest.mock.patch('time.time', return_value=150):
             self.assertEqual(asyncio.run(tracker.go_on('claude:a')), {'ok': True, 'paste': service.CONTINUE})
             self.assertEqual(asyncio.run(tracker.go_on('codex:b')), {'ok': True, 'queued': True})
             with self.assertRaisesRegex(ValueError, 'not open in VS Code'): asyncio.run(tracker.go_on('codex:c'))
@@ -205,7 +208,7 @@ class TrackerTests(unittest.TestCase):
             def read():
                 for event in tracker.providers.events(row): tracker.ledger.event(row['key'], *event)
             def deliver(at):
-                with unittest.mock.patch('time.time', return_value=at): asyncio.run(tracker.resume_due_codex())
+                with unittest.mock.patch('time.time', return_value=at): asyncio.run(tracker.resume_due())
             append('task_started', now, turn_id='one')
             append('token_count', now + 1, rate_limits={'primary': {'used_percent': 100, 'window_minutes': 300,
                                                                    'resets_at': reset}})
@@ -235,12 +238,20 @@ class TrackerTests(unittest.TestCase):
                 read()
                 self.assertNotIn('limited', tracker.ledger.conversation('codex:a'))
 
-    def test_codex_reset_excludes_weekly_credit_and_unconfirmed_stops(self):
+    def test_codex_reset_covers_five_hour_and_weekly_limits_only(self):
         from agent_bar.providers import Providers
         window = {'used_percent': 100, 'window_minutes': 300, 'resets_at': 190}
         weekly = {**window, 'window_minutes': 10080, 'resets_at': 600}
+        # A weekly stop resets with its window; with both exhausted, the chat waits for the later one.
+        for rates, reset in [({'primary': window}, 190), ({'primary': weekly}, 600), ({'primary': window, 'secondary': weekly}, 600)]:
+            with self.subTest(rates=rates), tempfile.TemporaryDirectory() as root:
+                rollout = Path(root) / 'thread.jsonl'
+                events = [{'type': 'token_count', 'rate_limits': rates},
+                          {'type': 'task_complete', 'error': {'codex_error_info': 'usage_limit_exceeded'}}]
+                rollout.write_text(''.join(json.dumps({'timestamp': 100, 'type': 'event_msg', 'payload': p}) + '\n' for p in events))
+                self.assertEqual(Providers(root).events({'provider': 'codex', 'key': 'codex:a', 'path': str(rollout)}),
+                                 [('limit', 100, None, reset)])
         for rates, message in [
-            ({'primary': weekly}, ''), ({'primary': window, 'secondary': weekly}, ''),
             ({'primary': window, 'rate_limit_reached_type': 'workspace_member_credits_depleted'}, ''),
             ({'primary': window}, 'Your workspace is out of credits.'), ({}, ''),
             ({'primary': {**window, 'used_percent': 99}}, ''), ({'primary': {**window, 'resets_at': 50}}, ''),
@@ -264,7 +275,7 @@ class TrackerTests(unittest.TestCase):
             tracker.ledger.event(key, 'limit', 100, 'one', 115)
             def run(at):
                 with unittest.mock.patch('time.time', return_value=at):
-                    asyncio.run(tracker.resume_due_codex())
+                    asyncio.run(tracker.resume_due())
             with unittest.mock.patch.object(messages, 'codex_queue', side_effect=ValueError('unavailable')) as queue:
                 run(115)
                 run(116)
@@ -283,6 +294,52 @@ class TrackerTests(unittest.TestCase):
                 asyncio.run(tracker.go_on(key))
                 run(310)
                 self.assertEqual(queue.call_count, 3)
+
+    def test_continuations_note_a_long_stop(self):
+        from agent_bar import service
+        limit = {'at': 1000}
+        self.assertEqual(service.continuation('Go on.', limit, 1000 + 11 * 3600, 12), 'Go on.')
+        self.assertIn('stopped this chat 12 hours ago', service.continuation('Go on.', limit, 1000 + 12 * 3600, 12))
+        self.assertIn('7 days ago', service.continuation('Go on.', limit, 1000 + 7 * 86400, 12))
+        self.assertEqual(service.continuation('Go on.', limit, 1000 + 7 * 86400, 0), 'Go on.')
+        # The longer note still reads as Agent Bar's, not the user's prompt.
+        self.assertTrue(hook.automatic(service.continuation(service.AUTOMATIC_CONTINUE, limit, 1000 + 86400, 12)))
+        self.assertFalse(hook.automatic(service.continuation(service.CONTINUE, limit, 1000 + 86400, 12)))
+
+    def test_claude_chat_resumes_by_a_message_from_the_user_once_its_limit_resets(self):
+        import asyncio
+        from agent_bar import messages, service
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            key = 'claude:a'
+            rows = [{'key': key, 'provider': 'claude', 'id': 'a', 'title': 'Fix login', 'project': 'p', 'state': 'failed',
+                     'target': {'kind': 'tab'}}]
+            (root / 'snapshot.json').write_text(json.dumps({'rows': rows}))
+            (root / 'settings.json').write_text(json.dumps({'wake': True}))
+            tracker = service.Tracker(root)
+            tracker.rows, tracker.resume_claude = rows, True
+            tracker.ledger.event(key, 'message', 90)
+            tracker.ledger.event(key, 'limit', 100, None, 200)
+            tracker.save_ledger()
+            def run(at):
+                with unittest.mock.patch('time.time', return_value=at): asyncio.run(tracker.resume_due())
+            with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'):
+                run(199)
+                self.assertIsNone(messages.notice(key, root))
+                run(200 + 12 * 3600)
+                run(200 + 12 * 3600 + 5)  # Sent once.
+                [sent] = messages.inbox(key, root, peek=True)['messages']
+                self.assertTrue(sent['body'].startswith(service.AUTOMATIC_CONTINUE))
+                self.assertIn('12 hours ago', sent['body'])
+                self.assertIn('your user scheduled', messages.notice(key, root) or '')
+                # Its woken turn ends the stop.
+                tracker.ledger.event(key, 'start', 200 + 12 * 3600 + 10)
+                self.assertNotIn('limited', tracker.ledger.conversation(key))
+                # Without waking, nothing is sent.
+                tracker.ledger.event(key, 'limit', 50000, None, 50100)
+                (root / 'settings.json').write_text(json.dumps({'wake': False}))
+                run(50200)
+                self.assertEqual(len(messages.inbox(key, root, peek=True)['messages']), 1)
 
     def test_duplicate_hook_and_transcript_completion_stays_reviewed(self):
         self.ledger.event('codex:a', 'complete', 110, 'turn-1')

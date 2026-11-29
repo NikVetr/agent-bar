@@ -252,12 +252,13 @@ def guard(connection, sender, recipient, human, now):
     return peer, hourly, max(human, reset)
 
 
-def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=None):
+def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=None, resume=False):
     """Message an open chat. The user sends only through a ticket they scheduled (`scheduled`, its number), which the
     service delivers: those messages are the user's requests, so no command run in a chat may send as the user. The
-    loop guard does not count the user's own scheduled messages; their tickets repeat at most hourly."""
+    loop guard does not count the user's own scheduled messages; their tickets repeat at most hourly. `resume`: the
+    service's continuation of a chat a usage limit stopped, which the user turned on, also sent as the user."""
     now = now or time.time()
-    if sender == 'user' and scheduled is None:
+    if sender == 'user' and scheduled is None and not resume:
         raise ValueError("Only a ticket the user scheduled in Agent Bar sends as the user")
     if not enabled(): raise ValueError('Agent messages are turned off (Agent Bar settings › Integrations)')
     body = body.strip()
@@ -288,7 +289,8 @@ def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=N
                              f'resumes in about {-(-wait // 60)} minutes, at {time.strftime("%H:%M", time.localtime(now + wait))}, or '
                              'sooner if your user raises the limit in Agent Bar. Your user has been notified.')
         # The user's own scheduled message belongs to the project of the chat it goes to.
-        mine = open_rows.get(sender, {}) if sender != 'user' else {'title': f'You (ticket #{scheduled})',
+        mine = open_rows.get(sender, {}) if sender != 'user' else {'title': f'You (ticket #{scheduled})' if scheduled is not None
+                                                                            else 'You (resume after the limit reset)',
                                                                    'project': open_rows[recipient]['project']}
         # The newest row stays, so ids keep rising: wake marks compare them.
         connection.execute('DELETE FROM messages WHERE read_at IS NOT NULL AND at<? AND id<(SELECT max(id) FROM messages)',

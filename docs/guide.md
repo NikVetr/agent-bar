@@ -78,9 +78,14 @@ Downloads and opens the file.
   opens with the prompt after your draft, ready for you to send. If Agent Bar cannot focus the input box, it copies
   the prompt for you to paste.
 - **Automatic continuation.** With **Settings › Integrations › Resume Codex after reset** on, an open VS Code Codex
-  thread continues automatically when its recorded five-hour limit resets. Starting another turn clears the pending
-  continuation. Weekly limits, depleted workspace credits, and stops with an unknown reset still use the manual
-  **Continue**.
+  thread continues automatically when the five-hour or weekly limit that stopped it resets. With **Resume Claude
+  after reset** on, an open Claude Code chat gets a message to continue at the reset, which wakes it. This needs
+  **Wake idle chats**, and a chat stopped before this version of Agent Bar was installed cannot be woken. Starting
+  another turn clears the pending continuation. Depleted workspace credits and stops with an unknown reset still use
+  the manual **Continue**.
+- **After a long stop.** A continuation, automatic or from **Continue**, that comes 12 hours or more after the stop
+  tells the chat how long it has been and asks it to check the project's recent commits, changed files, tickets and
+  messages before going on. **Settings › Integrations › Note a long stop** sets the threshold.
 
 ### Queues
 

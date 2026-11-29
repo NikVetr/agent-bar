@@ -14,7 +14,7 @@ WAIT = 604800 - 60  # Inside the installed hook's one-week timeout.
 # How prompts no person typed begin: task and subagent notifications, Agent Bar's queued notes, Claude's messages
 # from its other sessions, and its own continuation. A person's prompt may quote these further in.
 AUTOMATIC = re.compile(r'\s*(?:<(?:task-notification|subagent_notification|system-reminder|agent-notification|agent-message)\b'
-                       r'|Another Claude session sent a message:|Continue from where you left off\.$)')
+                       r'|Another Claude session sent a message:|Continue from where you left off\.(?:$| A usage limit stopped this chat ))')
 
 
 def automatic(prompt):

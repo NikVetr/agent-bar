@@ -19,6 +19,8 @@ PROVIDERS = ['claude', 'codex', 'copilot', 'antigravity']
 TURNS = {'start', 'message'}  # Any turn start, including automatic continuations.
 QUIET = 300  # An open turn with no activity this long is waiting on something.
 CONTINUE = 'Please continue where you left off.'  # Sent to chats a usage limit stopped.
+AUTOMATIC_CONTINUE = 'Continue from where you left off.'  # The same, when Agent Bar sends it at the reset.
+RESUME_NOTE_HOURS = 12  # A continuation this long after the stop reminds the chat that the project may have moved on.
 GIT_EVERY = 20  # Seconds between git status reads of the open projects' repositories while the Git tab shows them.
 GIT_IDLE = 300  # Seconds between them otherwise.
 GIT_WATCHED = 30  # The panel touches git-watched every 10 s while its Git tab is open; this old, it has closed.
@@ -34,6 +36,17 @@ SETTINGS = Path.home() / '.config/agent-bar/settings.json'  # Written by the pan
 QUEUES = Path(os.environ.get('ROTA_QUEUE_SNAPSHOT')
               or Path.home() / '.local/state/rota/queue-progress.tsv')
 
+
+
+def continuation(text, limit, now, note_hours):
+    """What a chat a usage limit stopped is sent to go on: `text`, and, once the stop is `note_hours` old or more, how
+    long ago it was and a reminder to check what changed in the project meanwhile."""
+    gap = now - (limit.get('at') or now)
+    if not note_hours or gap < note_hours * 3600: return text
+    hours = round(gap / 3600)
+    ago = f'{hours} hours' if hours < 48 else f'{round(gap / 86400)} days'
+    return (f'{text} A usage limit stopped this chat {ago} ago, so the project may have changed since: before going on, '
+            'check its recent commits and changed files, and any new tickets or messages.')
 
 class Tracker:
     def __init__(self, root: 'str | Path' = ROOT):
@@ -59,7 +72,8 @@ class Tracker:
         self.costs_enabled, self.costs, self.costs_error, self.cost_reader = True, None, None, costs.Costs()
         # Whether the user turned on Agent Bar's own reads of Claude's limits (off unless chosen).
         self.claude_reads = False
-        self.resume_codex = False
+        self.resume_codex = self.resume_claude = False
+        self.resume_note_hours = RESUME_NOTE_HOURS
         self.continuing = set()
         self.workflow_lock = asyncio.Lock()
         self.workflow_result, self.workflow_at, self.workflow_tags = None, 0, set()
@@ -89,13 +103,16 @@ class Tracker:
                 self.messages_enabled = saved.get('messages', True) is not False
                 self.claude_reads = saved.get('claudeUsage', False) is True
                 self.resume_codex = saved.get('resumeCodex', False) is True
+                self.resume_claude = saved.get('resumeClaude', False) is True
+                self.resume_note_hours = float(saved.get('resumeNoteHours', RESUME_NOTE_HOURS) or 0)
                 self.costs_enabled = saved.get('costs', True) is not False
                 self.pull_requests = saved.get('pullRequests', False) is True
                 self.settings_stamp = stamp
         except FileNotFoundError:
             self.quiet, self.settings_stamp = QUIET, None
             self.scheduler = self.git_enabled = self.messages_enabled = self.costs_enabled = True
-            self.claude_reads = self.resume_codex = self.pull_requests = False
+            self.claude_reads = self.resume_codex = self.resume_claude = self.pull_requests = False
+            self.resume_note_hours = RESUME_NOTE_HOURS
         except (OSError, ValueError, TypeError) as error:
             warnings.append(f'Panel settings unreadable: {error}')
         for path in (self.root / 'windows').glob('*.json'):
@@ -372,7 +389,7 @@ class Tracker:
         if not rows: raise ValueError('This chat is not open in VS Code')
         limit = self.ledger.conversation(key).get('limited')
         if not limit: raise ValueError('No usage limit stopped this chat')
-        if rows[0]['provider'] == 'claude': return {'ok': True, 'paste': CONTINUE}
+        if rows[0]['provider'] == 'claude': return {'ok': True, 'paste': continuation(CONTINUE, limit, time.time(), self.resume_note_hours)}
         if rows[0]['provider'] != 'codex': raise ValueError('Only Claude and Codex chats can be continued')
         if key in self.continuing: raise ValueError('A continuation is already being queued')
         if limit.get('delivery') == 'queued': return {'ok': True, 'queued': True}
@@ -382,8 +399,8 @@ class Tracker:
         try:
             limit['delivery'] = 'dispatching'
             self.save_ledger()
-            await asyncio.to_thread(messages.codex_queue, rows[0]['id'],
-                                    'Continue from where you left off.' if automatic else CONTINUE)
+            await asyncio.to_thread(messages.codex_queue, rows[0]['id'], continuation(
+                AUTOMATIC_CONTINUE if automatic else CONTINUE, limit, time.time(), self.resume_note_hours))
             limit['delivery'] = 'queued'
             limit.pop('delivery_error', None)
         except ValueError as error:
@@ -398,18 +415,39 @@ class Tracker:
             self.save_ledger()
         return {'ok': True, 'queued': True}
 
-    async def resume_due_codex(self):
+    async def resume_due(self):
+        """Continue the open chats a usage limit stopped once it has reset, as the settings choose: a Codex chat in
+        VS Code by its queue, and a Claude chat by a message from the user, which wakes it when waking is on."""
         for row in self.rows:
-            if not self.resume_codex: return
-            if row['provider'] != 'codex' or (row.get('target') or {}).get('kind') not in messages.VSCODE: continue
+            if row['provider'] == 'codex':
+                if not self.resume_codex or (row.get('target') or {}).get('kind') not in messages.VSCODE: continue
+            elif row['provider'] != 'claude' or not self.resume_claude or not messages.waking(): continue
             state = self.ledger.conversation(row['key'])
             limit = state.get('limited') or {}
             now = time.time()
             if (not limit.get('resets') or limit['resets'] > now or row.get('source_stale')
                     or state['state'] not in ('failed', 'finished') or limit.get('delivery') in ('dispatching', 'queued')
                     or limit.get('attempts', 0) >= 3 or limit.get('retry_at', 0) > now): continue
-            try: await self.go_on(row['key'], automatic=True)
-            except ValueError as error: print(f'Codex continuation failed for {row["key"]}: {error}', flush=True)
+            try:
+                if row['provider'] == 'codex': await self.go_on(row['key'], automatic=True)
+                else: self.message_on(row['key'], limit, now)
+            except ValueError as error: print(f'Continuation failed for {row["key"]}: {error}', flush=True)
+
+    def message_on(self, key, limit, now):
+        """Send a Claude chat a usage limit stopped the note to go on, as its user, once: its waiter (started when the
+        limit ended its turn) wakes it to read it. A refused send is tried again a minute later, three times."""
+        try:
+            messages.send('user', key, continuation(AUTOMATIC_CONTINUE, limit, now, self.resume_note_hours), self.root, now, resume=True)
+            limit['delivery'] = 'queued'
+            limit.pop('delivery_error', None)
+        except ValueError as error:
+            limit['delivery_error'] = str(error)
+            limit['attempts'] = limit.get('attempts', 0) + 1
+            limit['retry_at'] = now + 60
+            limit['delivery'] = 'failed'
+            raise
+        finally:
+            self.save_ledger()
 
     async def show_scm(self, window_id):
         window = self.windows.get(window_id)
@@ -569,8 +607,8 @@ class Tracker:
             while True:
                 try:
                     self.collect()
-                    if self.resume_codex and (continuing is None or continuing.done()):
-                        continuing = asyncio.create_task(self.resume_due_codex())
+                    if (self.resume_codex or self.resume_claude) and (continuing is None or continuing.done()):
+                        continuing = asyncio.create_task(self.resume_due())
                 except Exception as error:
                     print(f'Collection failed: {type(error).__name__}: {error}', flush=True)
                 # Wake-up notes held back while their Codex chats were in a turn go once the turn has ended.

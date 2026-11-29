@@ -64,10 +64,13 @@ reasons for review are separate fields, as is the state of its project’s queue
   A usage-limit stop marks a chat `limited` until its next turn. Claude reports `StopFailure` with `rate_limit`
   and gives the reset time in the transcript’s closing API error. Codex reports `task_complete` with
   `usage_limit_exceeded`. For Codex, the collector pairs that event with quota readings from the same thread and turn.
-  If only the five-hour window is exhausted, it saves the reset time. With **Resume Codex after reset** on, the service
-  can then queue a continuation by thread ID once the reset has passed and the chat is open in VS Code. Manual
-  and scheduled continuations share a durable delivery record. If delivery stops with its outcome unknown, the
-  user can retry with **Continue**.
+  When the exhausted windows (five-hour, weekly or both) report reset times, it saves the later one. With
+  **Resume Codex after reset** on, the service can then queue a continuation by thread ID once the reset has passed
+  and the chat is open in VS Code. With **Resume Claude after reset** and waking on, it sends a stopped Claude chat a
+  message from the user instead, which the waiter started by its `StopFailure` wakes it to read. Manual and automatic
+  continuations share a durable delivery record. If delivery stops with its outcome unknown, the user can retry with
+  **Continue**. A continuation sent long after the stop (12 hours by default) says how long it has been and asks the
+  chat to check what changed in the project first.
 
 - **Inventory** (`inventory.py`): every saved Claude and Codex chat, rescanned daily at idle priority, reading only
   appended transcript data. The same pass indexes direct message text in `history-search.sqlite` using SQLite FTS5.
@@ -129,8 +132,9 @@ Claude Code and Codex run `python -m agent_bar.hook` on lifecycle events. It rec
 time and folder, omits prompt and tool text, and never blocks a turn. Its only output is the unread-message note
 (`additionalContext` on `UserPromptSubmit`).
 
-Claude also runs `python -m agent_bar.hook wait` as a background Stop hook (`asyncRewake`, one-week timeout).
-With waking enabled, it exits with status 2 once per new message, which tells Claude Code to wake the chat.
+Claude also runs `python -m agent_bar.hook wait` as a background `Stop` and `StopFailure` hook (`asyncRewake`,
+one-week timeout). With waking enabled, it exits with status 2 once per new message, which tells Claude Code to wake
+the chat. Started by `StopFailure`, it can wake a chat a usage limit stopped once a message arrives at the reset.
 
 `agent-bar install` sets up both hooks. It copies the messaging skill from `agent_bar/data/skills` into
 `~/.claude/skills` and `~/.agents/skills` where the name is available. The installer marks its own copies with
