@@ -155,7 +155,7 @@ def install():
             ['gdbus', 'call', '--session', '--dest', 'org.gnome.Shell', '--object-path', '/org/gnome/Shell/Extensions/AgentBar',
              '--method', 'io.github.nikvetr.AgentBar.Reload'], check=False).returncode == 0
         print(f'GNOME Shell extension installed in {target}' + ('; the running top bar reloaded it' if reloaded
-              else '' if enabled else
+              else '; the running top bar did not reload it: run agent-bar install again, or log out and back in' if enabled else
               '; log out and back in (or press Alt+F2, type r, Enter on X11) so GNOME Shell finds it, then run agent-bar install again'))
     else:
         print('GNOME Shell not found: the service and CLI work, but there is no top bar on this desktop yet')
