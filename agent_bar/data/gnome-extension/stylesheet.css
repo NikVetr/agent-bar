@@ -104,6 +104,7 @@
 .tracker-queue-earlier { opacity: 150; }
 .tracker-control-toggle { padding: 3px 10px; font-size: 12px; }
 .tracker-queue-gates { spacing: 4px; font-size: 11px; }
+.tracker-queue-count { padding-left: 10px; }
 .tracker-queue-priority { height: 16px; padding: 0 5px; border-radius: 4px;
     background-color: #373e48; color: #d0d8e2; font-size: 11px; }
 .tracker-queue-priority:hover, .tracker-queue-priority:focus { background-color: #455061; color: #fff; }

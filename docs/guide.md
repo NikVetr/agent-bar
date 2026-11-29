@@ -88,10 +88,12 @@ The Queues tab shows each project’s ROTA queues with their progress, ETA and f
 that project starts a turn or you press **Clear** beside the project. Choose **Adjust** beside a queue, host or pool
 to see which [scheduler settings](#the-rota-job-scheduler-optional) you can change.
 
+- **Rows.** A queue's name is followed by its jobs done of its total and that share. The line under it has the progress
+  bar, then failed jobs, workers, running time and ETA, wrapping rather than cutting off.
 - **Numbers.** Each project numbers its active queues from `1` in launch order. The numbers close up as queues finish.
   Search for `2` to see the second active queue in each project.
-- **Related queues.** Below the status badge, the right end of the progress line shows related queues and the default
-  priority. In `5 → 4, 2`, the current queue needs queue 5, and queues 4 and 2 need the current queue. A dash means
+- **Related queues.** The right end of the resources line shows related queues, and the right end of the progress line
+  the default priority. In `5 → 4, 2`, the current queue needs queue 5, and queues 4 and 2 need the current queue. A dash means
   that side is empty. Active queues use their project numbers. Other referenced queues share the next available numbers
   in their project for this menu visit. An asterisk beside a queue number marks another project.
 - **Outcomes.** Failed or incomplete prerequisites appear in red, and unknown or unverified outcomes in amber.

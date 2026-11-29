@@ -327,8 +327,18 @@ function nodeEventLine(event, now = Date.now() / 1000) {
         + (event.processes.length ? `; most memory: ${event.processes.slice(0, 3).map(/** @param {any} p */ p => `${p.command} ${gibText(p.bytes)}`).join(', ')}` : '');
 }
 
+// A queue's jobs done of its total, and that share.
+function queueCount(queue) {
+    return `${queue.done} / ${queue.total} · ${queue.pct.toFixed(1)}%`;
+}
+
 function queueDetail(queue) {
-    const parts = [`${queue.done} / ${queue.total} jobs · ${queue.pct.toFixed(1)}%`];
+    return [`${queue.done} / ${queue.total} jobs · ${queue.pct.toFixed(1)}%`, queueStatus(queue)].filter(Boolean).join(' · ');
+}
+
+// What a queue's progress line says after its bar: failures, then how it is going or how it ended.
+function queueStatus(queue) {
+    const parts = [];
     // Records from before the monitor reported failures have no count.
     if (queue.failed) parts.push(`${queue.failed} failed${queue.failed_at ? `, last ${queue.failed_at}` : ''}`);
     const known = queue.elapsed !== undefined;
@@ -4202,9 +4212,12 @@ class Tracker {
                 const line = new St.BoxLayout({style_class: 'tracker-row-title'});
                 const rowNumber = new St.Label({style_class: 'tracker-detail', can_focus: true, y_align: Clutter.ActorAlign.CENTER});
                 line.add_child(this._tooltip(rowNumber, () => rowNumber.accessible_name));
-                const title = new St.Label({text: queue.label, x_expand: true, style_class: 'tracker-title'});
+                const title = new St.Label({text: queue.label, style_class: 'tracker-title', y_align: Clutter.ActorAlign.CENTER});
                 title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 line.add_child(title);
+                // Its jobs done, beside its name, so the line under it keeps room for the rest.
+                line.add_child(new St.Label({text: queueCount(queue), x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+                    style_class: 'tracker-detail tracker-queue-count'}));
                 const entity = controlled.get(queue.id);
                 const editor = new PopupMenu.PopupMenuSection();
                 if (entity) {
@@ -4219,14 +4232,12 @@ class Tracker {
                 fill.set_width(px(QUEUE_BAR * Math.min(100, Math.max(0, queue.pct)) / 100));
                 track.add_child(fill);
                 progress.add_child(track);
-                const detail = new St.Label({text: queueDetail(queue) + (queue.counted ? '' : ' · before last turn'),
-                    style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-                detail.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                const status = [queueStatus(queue), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · ');
+                const detail = new St.Label({text: status, style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+                // Wrapped, not cut short, so its ETA always shows.
+                detail.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+                detail.clutter_text.line_wrap = true;
                 progress.add_child(detail);
-                const gates = new St.BoxLayout({style_class: 'tracker-queue-gates',
-                    y_align: Clutter.ActorAlign.CENTER, visible: false});
-                this._gateRows.set(queue.id, {box: gates, rowNumber});
-                progress.add_child(gates);
                 const setting = entity?.controls.find(/** @param {{name: string}} control */ control => control.name === 'priority');
                 const priority = queuePriority(queue.workers, setting?.value);
                 if (priority) {
@@ -4236,13 +4247,20 @@ class Tracker {
                     progress.add_child(this._tooltip(badge, priority.tip));
                 }
                 box.add_child(progress);
+                // Its resources, then the queues it needs and that need it, at the right.
+                const extra = new St.BoxLayout({style_class: 'tracker-progress-line'});
                 const resources = queueResources(queue, this._cluster);
-                if (resources.facts.length) {
-                    const text = resources.facts.join(' · ');
-                    const label = new St.Label({text, style_class: 'tracker-detail', x_align: Clutter.ActorAlign.START});
-                    label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-                    box.add_child(this._tooltip(label, `${text}\nGPU slots show reserved capacity.`));
-                }
+                const text = resources.facts.join(' · ');
+                const label = new St.Label({text, style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                extra.add_child(text ? this._tooltip(label, `${text}\nGPU slots show reserved capacity.`) : label);
+                const gates = new St.BoxLayout({style_class: 'tracker-queue-gates', y_align: Clutter.ActorAlign.CENTER, visible: false});
+                this._gateRows.set(queue.id, {box: gates, rowNumber});
+                extra.add_child(gates);
+                const shown = () => { extra.visible = !!text || gates.visible; };
+                gates.connect('notify::visible', shown);
+                shown();
+                box.add_child(extra);
                 if (resources.hold) box.add_child(new St.Label({text: resources.hold, style_class: 'tracker-detail tracker-attention'}));
                 item.add_child(box);
                 body.addMenuItem(item);
