@@ -93,8 +93,8 @@ The Queues tab shows each project’s ROTA queues with their progress, ETA and f
 that project starts a turn or you press **Clear** beside the project. Choose **Adjust** beside a queue, host or pool
 to see which [scheduler settings](#the-rota-job-scheduler-optional) you can change.
 
-- **Rows.** A queue's name is followed by its jobs done of its total and that share. The line under it has the progress
-  bar, then failed jobs, workers, running time and ETA, wrapping rather than cutting off.
+- **Rows.** Under a queue's name, its progress bar is followed by its jobs done of its total and that share, then
+  failed jobs, workers, running time and ETA, wrapping rather than cutting off.
 - **Numbers.** Each project numbers its active queues from `1` in launch order. The numbers close up as queues finish.
   Search for `2` to see the second active queue in each project.
 - **Related queues.** The right end of the resources line shows related queues, and the right end of the progress line

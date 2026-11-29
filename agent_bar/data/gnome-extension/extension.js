@@ -4216,12 +4216,9 @@ class Tracker {
                 const line = new St.BoxLayout({style_class: 'tracker-row-title'});
                 const rowNumber = new St.Label({style_class: 'tracker-detail', can_focus: true, y_align: Clutter.ActorAlign.CENTER});
                 line.add_child(this._tooltip(rowNumber, () => rowNumber.accessible_name));
-                const title = new St.Label({text: queue.label, style_class: 'tracker-title', y_align: Clutter.ActorAlign.CENTER});
+                const title = new St.Label({text: queue.label, style_class: 'tracker-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
                 title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 line.add_child(title);
-                // Its jobs done, beside its name, so the line under it keeps room for the rest.
-                line.add_child(new St.Label({text: queueCount(queue), x_expand: true, y_align: Clutter.ActorAlign.CENTER,
-                    style_class: 'tracker-detail tracker-queue-count'}));
                 const entity = controlled.get(queue.id);
                 const editor = new PopupMenu.PopupMenuSection();
                 if (entity) {
@@ -4236,6 +4233,8 @@ class Tracker {
                 fill.set_width(px(QUEUE_BAR * Math.min(100, Math.max(0, queue.pct)) / 100));
                 track.add_child(fill);
                 progress.add_child(track);
+                // Its jobs done, right of the bar and kept whole; the status after it wraps.
+                progress.add_child(new St.Label({text: queueCount(queue), y_align: Clutter.ActorAlign.CENTER, style_class: 'tracker-detail'}));
                 const status = [queueStatus(queue), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · ');
                 const detail = new St.Label({text: status, style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
                 // Wrapped, not cut short, so its ETA always shows.
