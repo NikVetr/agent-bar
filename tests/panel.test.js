@@ -304,6 +304,14 @@ test('chat search filters: parsed anywhere, completed while typed, passed on to 
     assert.equal(filterWord('repo', 'my files'), 'repo:"my files"');
 });
 
+test('the filter panel sets one filter word, filter words first', () => {
+    const {withFilter} = fixture().context;
+    assert.equal(withFilter('maple oak', 'from', 'user'), 'from:user maple oak');
+    assert.equal(withFilter('maple provider:codex from:user', 'repo', 'my repo'), 'repo:"my repo" from:user provider:codex maple');
+    assert.equal(withFilter('from:user maple', 'from', ''), 'maple');
+    assert.equal(withFilter('after:7d', 'after', '2026-11-20'), 'after:2026-11-20');
+});
+
 test('without a message hit, provider and date filters narrow the chats and an author filter needs one', () => {
     const {matchesChatSearch} = fixture().context;
     const row = {key: 'claude:a', provider: 'claude', title: 'Maple notes', project: 'p', folder: '/r/p', started: 100, last: 500};

@@ -830,6 +830,17 @@ function repoChoices(rows, typed) {
     return [...folders.values()].sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
 }
 
+// The chat search with one filter set to `value` (or removed when empty): filter words first, in SEARCH_FILTERS
+// order, then the search words.
+/** @param {string} input @param {string} key @param {string} value */
+function withFilter(input, key, value) {
+    /** @type {Record<string, string>} */
+    const filters = chatFilters(input);
+    filters[key] = value;
+    return [...SEARCH_FILTERS.filter(([name]) => filters[name]).map(([name]) => filterWord(name, filters[name])), filters.query]
+        .filter(Boolean).join(' ');
+}
+
 /** @param {string} key @param {string} name */
 function filterWord(key, name) {
     return /\s/.test(name) ? `${key}:"${name}"` : `${key}:${name}`;
@@ -1580,7 +1591,7 @@ class Tracker {
         this._borrowed = new Map();
         this._returnsLoaded = false;
         this._filter = 'all';
-        this._historyFilter = 'all';
+        this._filtersOpen = false;
         this._chatQuery = '';
         /** @type {HistoryLookup | null} */
         this._historyLookup = null;
@@ -3728,12 +3739,32 @@ class Tracker {
         control(tabs);
         // Quota and Cluster have nothing to search, sort or filter, nor the Queues tab without ROTA.
         const bare = ['quota', 'cluster'].includes(this._view) || this._view === 'queues' && snapshot?.scheduler === 'missing';
-        control(this._search).visible = !page && !bare;
+        if (this._isChatList()) {
+            // Filters opens a panel under the search box that edits the box's filter words.
+            this._search.add_style_class_name('tracker-search-with-filters');
+            const toggle = new St.Button({label: 'Filters ▾', can_focus: true, toggle_mode: true, checked: this._filtersOpen,
+                y_align: Clutter.ActorAlign.CENTER, style_class: 'tracker-picker tracker-search-filters',
+                accessible_name: 'Show search filters'});
+            toggle.connect('clicked', () => {
+                this._filtersOpen = toggle.checked;
+                this._filterPanel.get_parent().visible = this._filtersOpen;
+                this._togglePicker(null);
+            });
+            control(this._search, toggle).visible = !page;
+            this._filterToggle = toggle;
+            this._filterPanel = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'tracker-filter-panel'});
+            control(this._filterPanel).visible = !page && this._filtersOpen;
+            this._buildFilterPanel();
+        } else {
+            this._filterToggle = this._filterPanel = null;
+            control(this._search).visible = !page && !bare;
+        }
         // Sort and filter each open a list under their button, over the rows.
         const toolbar = new St.BoxLayout({x_expand: true, style_class: 'tracker-toolbar'});
         {
             // Messages have one order, newest conversation pair first; an Agent or Project filter picks one of them.
-            const pickers = this._view === 'info' ? ['project'] : this._view === 'tickets' ? [] : this._view !== 'messages' ? ['sort', 'filter']
+            const pickers = this._view === 'info' ? ['project'] : this._view === 'tickets' ? [] : this._view === 'history' ? ['sort']
+                : this._view !== 'messages' ? ['sort', 'filter']
                 : ['agent', 'project'].includes(this._messageFilter) ? ['filter', 'value'] : ['filter'];
             for (const picker of pickers) {
                 const [options, current] = this._pickerOptions(picker);
@@ -3816,6 +3847,7 @@ class Tracker {
                 this._markFilters();
                 this._later(() => { if (this._search === search) this._markFilters(); });
                 this._showFilterChoices();
+                this._syncFilterPanel();
             }
         });
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -3860,6 +3892,91 @@ class Tracker {
         this._pickerList = list;
     }
 
+    // Saved chats and the open ones not yet saved: what filter values are drawn from.
+    _filterRows() {
+        const saved = this._inventory?.conversations || [];
+        const keys = new Set(saved.map(row => row.key));
+        return [...saved, ...(this._menuSnapshot?.rows || []).filter(row => !keys.has(row.key))];
+    }
+
+    /** @param {string} key @param {string} value */
+    _setFilter(key, value) {
+        this._search.set_text(withFilter(this._search.text, key, value));
+        this._search.clutter_text.set_cursor_position(-1);
+        // Clicking a toggle flips it; an unchanged search does not re-sync it.
+        this._syncFilterPanel();
+    }
+
+    // The filter panel's rows: who wrote the message, the provider, the folder, and when. Each sets its filter word in
+    // the search box, and _syncFilterPanel shows what the box holds.
+    _buildFilterPanel() {
+        const panel = this._filterPanel;
+        /** @type {Record<string, any>} */
+        const controls = this._filterControls = {choices: {}, entries: {}};
+        /** @param {string} caption @param {any[]} children */
+        const row = (caption, children) => {
+            const line = new St.BoxLayout({style_class: 'tracker-filter-row'});
+            line.add_child(new St.Label({text: caption, style_class: 'tracker-filter-caption', y_align: Clutter.ActorAlign.CENTER}));
+            for (const child of children) line.add_child(child);
+            panel.add_child(line);
+        };
+        const today = () => GLib.DateTime.new_now_local().format('%Y-%m-%d');
+        controls.today = today;
+        /** @param {string} key @param {[string, string][]} options */
+        const choices = (key, options) => options.map(([value, label]) => {
+            const button = new St.Button({label, can_focus: true, toggle_mode: true, style_class: 'tracker-filter tracker-filter-choice',
+                y_align: Clutter.ActorAlign.CENTER});
+            button.connect('clicked', () => this._setFilter(key, value === 'today' ? today() : value));
+            (controls.choices[key] ??= new Map()).set(value, button);
+            return button;
+        });
+        row('From', choices('from', [['', 'Anyone'], ['user', 'You'], ['agent', 'Agent']]));
+        const providers = filterChoices('provider', this._filterRows(), '').map(({name}) => [name, PROVIDERS[name]?.[1] || name]);
+        row('Provider', choices('provider', [['', 'Any'], ...providers]));
+        const folder = new St.Button({can_focus: true, toggle_mode: true, style_class: 'tracker-picker', y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Label({style_class: 'tracker-picker-value', y_align: Clutter.ActorAlign.CENTER})});
+        folder.connect('clicked', () => this._togglePicker('repo'));
+        this._pickerButtons.repo = folder;
+        controls.folder = folder;
+        row('Folder', [folder]);
+        row('Since', choices('after', [['', 'Any time'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']]));
+        /** @param {string} key */
+        const entry = key => {
+            const field = new St.Entry({hint_text: 'YYYY-MM-DD or 7d', can_focus: true, style_class: 'tracker-filter-entry',
+                y_align: Clutter.ActorAlign.CENTER});
+            // A complete date or age, or nothing, sets the filter; anything else waits for more typing.
+            field.clutter_text.connect('text-changed', () => {
+                const value = field.get_text().trim();
+                if (!field.clutter_text.has_key_focus()) return;
+                if (!value || filterMoment(value) !== null) this._setFilter(key, value);
+            });
+            controls.entries[key] = field;
+            return field;
+        };
+        row('Between', [entry('after'), new St.Label({text: 'and', style_class: 'tracker-detail', y_align: Clutter.ActorAlign.CENTER}),
+            entry('before')]);
+        this._syncFilterPanel();
+    }
+
+    // Shows the search box's filter words in the panel, and how many are set on the Filters button.
+    _syncFilterPanel() {
+        const controls = this._filterControls;
+        if (!this._filterPanel || !controls) return;
+        /** @type {Record<string, string>} */
+        const filters = chatFilters(this._search.text);
+        const today = controls.today();
+        for (const [key, buttons] of Object.entries(controls.choices)) {
+            const value = key === 'after' && filters.after === today ? 'today' : filters[key];
+            for (const [option, button] of buttons) button.checked = option === value;
+        }
+        controls.folder.child.text = `${filters.repo || 'Any folder'} ▾`;
+        for (const [key, field] of Object.entries(controls.entries))
+            if (!field.clutter_text.has_key_focus() && field.get_text() !== filters[key]) field.set_text(filters[key]);
+        const count = SEARCH_FILTERS.filter(([key]) => filters[key]).length;
+        this._filterToggle.label = `Filters${count ? ` · ${count}` : ''} ▾`;
+        this._filterToggle.style_class = `tracker-picker tracker-search-filters${count ? ' tracker-picker-active' : ''}`;
+    }
+
     // Colours each filter word in the search box as the hint shows it.
     _markFilters() {
         const attributes = new Pango.AttrList();
@@ -3885,9 +4002,7 @@ class Tracker {
         if (!cycle) this._filterCycle = null;
         const typing = cycle || filterTyping(text);
         if (!typing) return null;
-        const saved = this._inventory?.conversations || [];
-        const keys = new Set(saved.map(row => row.key));
-        const all = filterChoices(typing.key, [...saved, ...(this._menuSnapshot?.rows || []).filter(row => !keys.has(row.key))], typing.typed);
+        const all = filterChoices(typing.key, this._filterRows(), typing.typed);
         return {typing, cycle, all, shown: all.slice(0, FILTER_CHOICES)};
     }
 
@@ -3937,7 +4052,11 @@ class Tracker {
             return [SETTINGS.find(([, k]) => k === key)[5], this._setting(key), value => this._saveSetting(key, value)];
         }
         if (this._view === 'queues') return [QUEUE_FILTERS, this._queueFilter, value => { this._queueFilter = value; }];
-        if (this._view === 'history') return [FILTERS.slice(0, 3), this._historyFilter, value => { this._historyFilter = value; }];
+        if (picker === 'repo') {
+            const folders = filterChoices('repo', this._filterRows(), '').slice(0, 12).map(({name}) => [name, name]);
+            // After the click, which destroys this list as the search changes.
+            return [[['', 'Any folder'], ...folders], chatFilters(this._search.text).repo, value => this._later(() => this._setFilter('repo', value))];
+        }
         if (this._view === 'git') return [GIT_FILTERS, this._gitFilter, value => { this._gitFilter = value; }];
         if (picker === 'project') {
             const options = infoFolders(this._menuSnapshot || {windows: [], rows: []});
@@ -6236,8 +6355,7 @@ class Tracker {
         const lookup = this._chatSearch(query);
         const words = lookup.query;
         const open = new Map(snapshot.rows.filter(row => row.target).map(row => [row.key, row]));
-        const matches = this._inventory.conversations.filter(row => (this._historyFilter === 'all' || row.provider === this._historyFilter)
-            && matchesChatSearch(row, lookup));
+        const matches = this._inventory.conversations.filter(row => matchesChatSearch(row, lookup));
         // A search expands every folder, so it shows only the most recent matches.
         const rows = query ? matches.slice(0, HISTORY_SEARCH_LIMIT) : matches;
         const order = this._setting('historyOrder');
