@@ -186,6 +186,9 @@
 .tracker-picker-list { min-width: 150px; padding: 4px; spacing: 1px; border: 1px solid #555d69; border-radius: 8px; background-color: #262a31; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55); }
 .tracker-picker-option { padding: 5px 10px; border-radius: 5px; font-size: 12px; color: #dfe4ea; }
 .tracker-picker-option:hover { background-color: #3b424e; }
+.tracker-repo-list { min-width: 300px; }
+.tracker-repo-list .tracker-detail { padding-left: 16px; }
+.tracker-repo-list .tracker-repo-note { padding: 4px 10px 2px; font-size: 11px; }
 .tracker-settings-section { font-size: 12px; font-weight: bold; color: #a3acb9; }
 .tracker-settings-card { border: 1px solid #474e58; border-radius: 8px; background-color: #25292f; margin-bottom: 6px; }
 .tracker-setting { padding: 10px 14px; spacing: 16px; border-top: 1px solid #3b414a; }

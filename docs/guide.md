@@ -94,7 +94,7 @@ that project starts a turn or you press **Clear** beside the project. Choose **A
 to see which [scheduler settings](#the-rota-job-scheduler-optional) you can change.
 
 - **Rows.** Under a queue's name, its progress bar is followed by its jobs done of its total and that share, then
-  failed jobs, workers, running time and ETA, wrapping rather than cutting off.
+  failed jobs, workers (in bold), running time and ETA, wrapping rather than cutting off.
 - **Numbers.** Each project numbers its active queues from `1` in launch order. The numbers close up as queues finish.
   Search for `2` to see the second active queue in each project.
 - **Related queues.** The right end of the resources line shows related queues, and the right end of the progress line
@@ -145,6 +145,9 @@ Search saved Claude and Codex chats by title, folder, or words in your messages 
 
 - Type `memory share` to search all projects or `repo:agent-bar memory share` to narrow the search. Use quotes around
   folder names with spaces. Every keyword must match the start of a word in the same message.
+- While you type a `repo:` name, a list under the search box shows the folder names that contain what you typed, most
+  recently active first, with matching letters in bold. **Tab** fills in the next one and **Shift+Tab** the previous
+  one; clicking one fills it in. The same list appears on the Chats tab.
 - A message match shows who wrote it and a wrapped excerpt with matching words in bold. A title, folder, or provider
   match is labeled when no indexed message matches.
 - **Show context** expands the selected hit in place. Use **‹** and **›** to visit occurrences within a message and

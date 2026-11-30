@@ -264,6 +264,32 @@ test('queue details show workers and timing from the monitor, or when a queue fi
         '1 / 2 jobs · 50.0% · finished');
 });
 
+test('a queue row bolds its worker count and escapes the rest of its status', () => {
+    const {context} = fixture();
+    context.imports.gi.GLib.markup_escape_text = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    assert.equal(context.queueStatus({state: 'RUNNING', workers: '0-1-0 P88 EMPTY', elapsed: 600, eta: 60,
+        eta_warning: 'recent_slower', failed: 2, failed_at: '<1m'}, true),
+    '2 failed, last &lt;1m · <b>1 worker</b> · running 10m · ETA 1m (recent jobs slower)');
+    assert.equal(context.queueStatus({state: 'RUNNING', workers: '0-1-0 P88 EMPTY', elapsed: 600}), '1 worker · running 10m');
+});
+
+test('a repo: scope being typed lists folder names containing it, most recently active first', () => {
+    const {repoTyping, repoChoices, repoScope} = fixture().context;
+    assert.equal(repoTyping('repo:'), '');
+    assert.equal(repoTyping('repo:fle'), 'fle');
+    assert.equal(repoTyping('repo:"my re'), 'my re');
+    assert.equal(repoTyping('repo:flex words'), null);
+    assert.equal(repoTyping('words repo:flex'), null);
+    const rows = [{folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', last: 10},
+        {folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', last: 30},
+        {folder: '/home/test/repos/agent-bar', project: 'x', last: 20}, {roots: ['/home/test/my files'], project: 'x', last: 5}];
+    assert.deepEqual(JSON.parse(JSON.stringify(repoChoices(rows, '').map(c => [c.name, c.chats]))),
+        [['flexible-sum-to-zero', 2], ['agent-bar', 1], ['my files', 1]]);
+    assert.deepEqual(Array.from(repoChoices(rows, 'F'), c => c.name), ['flexible-sum-to-zero', 'my files']);
+    assert.equal(repoScope('agent-bar'), 'repo:agent-bar');
+    assert.equal(repoScope('my files'), 'repo:"my files"');
+});
+
 test('queue priority prefers the scheduler setting and reads signed monitor priorities without controls', () => {
     const {queuePriority} = fixture().context;
     const live = queuePriority('2 run P50*', {default: 0, hosts: {mba: 'off', desktop: 60}});

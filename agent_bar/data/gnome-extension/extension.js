@@ -108,6 +108,9 @@ const APP_MENU_MAX = 300;
 const MENU_SWITCH_DELAY = 500;
 // History rows shown while searching; folders otherwise build rows only when expanded.
 const HISTORY_SEARCH_LIMIT = 40;
+// Folder names the repo: completion lists at most, and the colour that marks a repo: scope in the search box.
+const REPO_CHOICES = 8;
+const REPO_SCOPE_COLOR = '#83bafa';
 // Recently active folders a new ticket offers before All lists the rest.
 const TICKET_FOLDERS = 6;
 // Symbol and name of each provider; .tracker-<provider> gives its color. Claude and Codex always have a
@@ -340,8 +343,9 @@ function queueDetail(queue) {
     return [`${queue.done} / ${queue.total} jobs · ${queue.pct.toFixed(1)}%`, queueStatus(queue)].filter(Boolean).join(' · ');
 }
 
-// What a queue's progress line says after its bar: failures, then how it is going or how it ended.
-function queueStatus(queue) {
+// What a queue's progress line says after its bar: failures, then how it is going or how it ended. As Pango markup
+// (markup), its worker count is bold.
+function queueStatus(queue, markup = false) {
     const parts = [];
     // Records from before the monitor reported failures have no count.
     if (queue.failed) parts.push(`${queue.failed} failed${queue.failed_at ? `, last ${queue.failed_at}` : ''}`);
@@ -356,13 +360,15 @@ function queueStatus(queue) {
     } else {
         const workers = ((queue.workers || '').split(' ')[0] || '').split('-').reduce((n, v) => n + (Number(v) || 0), 0);
         if (workers) parts.push(`${workers} worker${workers === 1 ? '' : 's'}`);
+        if (workers && markup) parts[parts.length - 1] = `<b>${parts[parts.length - 1]}</b>`;
         if (known) parts.push(`${queue.state === 'PENDING' ? 'queued' : 'running'} ${duration(queue.elapsed)}`);
         if (Number.isFinite(queue.eta) && queue.eta >= 0 && ['RUNNING', 'DRAINING', 'PENDING'].includes(queue.state)) {
             const note = ETA_WARNINGS.get(queue.eta_warning);
             parts.push(`ETA ${duration(queue.eta)}${note ? ' (' + note + ')' : ''}`);
         }
     }
-    return parts.join(' · ');
+    // Only the worker count, made here, carries markup; everything else is escaped.
+    return parts.map(part => markup && !part.startsWith('<b>') ? GLib.markup_escape_text(part, -1) : part).join(' · ');
 }
 
 // Include scheduler verification details even when the monitor also has a progress row.
@@ -726,10 +732,42 @@ function historyGroups(rows, order = 'activity') {
 function matchesChatSearch(row, lookup) {
     const {repo, query} = lookup;
     if ((!repo && !query) || lookup.hits.has(row.key)) return true;  // Message hits already respect the repo scope.
-    const folders = (row.folder ? [row.folder] : row.roots?.length ? row.roots : [row.project]).map(path => path.toLowerCase());
+    const folders = chatFolders(row).map(path => path.toLowerCase());
     return (!repo || folders.some(folder => folder.split('/').includes(repo) || folder === repo ||
         folder.startsWith(repo === '/' ? '/' : repo + '/'))) &&
         [row.title, row.project, row.provider, ...folders].some(text => text.toLowerCase().includes(query));
+}
+
+/** @param {{folder?: string, roots?: string[], project: string}} row */
+function chatFolders(row) {
+    return row.folder ? [row.folder] : row.roots?.length ? row.roots : [row.project];
+}
+
+// The repo: scope still being typed at the end of a chat search (quoted or not), or null when there is none.
+/** @param {string} input */
+function repoTyping(input) {
+    const typed = /^\s*repo:(?:"([^"]*)|([^"\s]*))$/.exec(input);
+    return typed ? typed[1] ?? typed[2] : null;
+}
+
+// Folder names a repo: scope can take whose name contains `typed`, most recently active first, with their chat counts.
+/** @param {{folder?: string, roots?: string[], project: string, last?: number}[]} rows @param {string} typed */
+function repoChoices(rows, typed) {
+    const folders = new Map();
+    for (const row of rows) for (const folder of chatFolders(row)) {
+        const name = folder.split('/').filter(Boolean).pop();
+        if (!name || !name.toLowerCase().includes(typed.toLowerCase())) continue;
+        const entry = folders.get(name) || {name, chats: 0, last: 0};
+        entry.chats += 1;
+        entry.last = Math.max(entry.last, row.last || 0);
+        folders.set(name, entry);
+    }
+    return [...folders.values()].sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
+}
+
+/** @param {string} name */
+function repoScope(name) {
+    return /\s/.test(name) ? `repo:"${name}"` : `repo:${name}`;
 }
 
 // Odd parts are matches. Escape conversation text before giving it to Pango.
@@ -3491,7 +3529,7 @@ class Tracker {
         this._body?.destroy();
         this._sideHolder?.destroy();
         this._sideHolder = this._side = this._sidePanel = null;
-        this._pickerList = null;
+        this._pickerList = this._repoList = null;
         this._pickerButtons = {};
         this._button.menu.removeAll();
         const snapshot = this._menuSnapshot;
@@ -3576,9 +3614,31 @@ class Tracker {
         /** @type {Record<string,string>} */
         const searchHints = {info: 'Search hooks and skills…', tickets: 'Search tickets…', queues: 'Search projects and queues…',
             git: 'Search repositories and branches…', messages: 'Search messages and chats…'};
-        this._search = new St.Entry({hint_text: this._isChatList() ? 'Search titles and messages · filter with repo:name' : searchHints[this._view] || 'Search…',
+        this._search = new St.Entry({hint_text: searchHints[this._view] || 'Search…',
             can_focus: true, x_expand: true, style_class: 'tracker-search'});
-        if (this._isChatList()) this._search.set_text(this._chatQuery);
+        if (this._isChatList()) {
+            const hint = new St.Label({style_class: 'hint-text', y_align: Clutter.ActorAlign.CENTER});
+            hint.clutter_text.set_markup(`Search titles and messages · filter with <span foreground="${REPO_SCOPE_COLOR}"><b>repo:</b></span>[name]`);
+            this._search.hint_actor = hint;
+            this._search.set_text(this._chatQuery);
+            this._markRepoScope();
+            // Tab and Shift+Tab step through the folder names a repo: scope being typed can complete to.
+            this._search.clutter_text.connect('key-press-event', (_actor, event) => {
+                const key = event.get_key_symbol();
+                if (key !== Clutter.KEY_Tab && key !== Clutter.KEY_ISO_Left_Tab) return Clutter.EVENT_PROPAGATE;
+                const choices = this._repoChoiceList();
+                if (!choices?.shown.length) return Clutter.EVENT_PROPAGATE;
+                const back = key === Clutter.KEY_ISO_Left_Tab || !!(event.get_state() & Clutter.ModifierType.SHIFT_MASK);
+                const count = choices.shown.length;
+                const cycle = choices.cycle || {typed: choices.typed, index: -1, text: ''};
+                cycle.index = cycle.index < 0 ? (back ? count - 1 : 0) : (cycle.index + (back ? count - 1 : 1)) % count;
+                cycle.text = repoScope(choices.shown[cycle.index].name);
+                this._repoCycle = cycle;
+                this._search.set_text(cycle.text);
+                this._search.clutter_text.set_cursor_position(-1);
+                return Clutter.EVENT_STOP;
+            });
+        }
         const tabs = new St.BoxLayout({style_class: 'tracker-filters tracker-tabs'});
         // Integrations turned off in settings take their tabs with them.
         const shown = {queues: this._setting('scheduler'), cluster: this._setting('scheduler') && !!this._cluster,
@@ -3681,6 +3741,13 @@ class Tracker {
             }
             this._togglePicker(null);
             this._renderRows();
+            if (this._isChatList()) {
+                // Text entered into the empty box loses its attributes after this handler, so mark it again when idle.
+                const search = this._search;
+                this._markRepoScope();
+                this._later(() => { if (this._search === search) this._markRepoScope(); });
+                this._showRepoChoices();
+            }
         });
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._footer = this._item('', 'tracker-footer');
@@ -3722,6 +3789,72 @@ class Tracker {
         list.translation_y = Math.round(buttonY + buttonHeight + 3 - bodyY);
         this._body.add_child(list);
         this._pickerList = list;
+    }
+
+    // Colours a leading repo: in the search box as the hint shows it.
+    _markRepoScope() {
+        const attributes = new Pango.AttrList();
+        const scope = /^\s*repo:/.exec(this._search.text);
+        if (scope) {
+            const [red, green, blue] = [1, 3, 5].map(i => parseInt(REPO_SCOPE_COLOR.slice(i, i + 2), 16) * 257);
+            for (const attribute of [Pango.attr_weight_new(Pango.Weight.BOLD), Pango.attr_foreground_new(red, green, blue)]) {
+                attribute.start_index = scope[0].length - 5;
+                attribute.end_index = scope[0].length;
+                attributes.insert(attribute);
+            }
+        }
+        this._search.clutter_text.set_attributes(attributes);
+    }
+
+    // The folder names for the repo: scope being typed (or, while Tab steps through them, for what was typed before),
+    // or null when no scope is being typed.
+    _repoChoiceList() {
+        const text = this._search.text;
+        const cycle = this._repoCycle?.text === text ? this._repoCycle : null;
+        if (!cycle) this._repoCycle = null;
+        const typed = cycle ? cycle.typed : repoTyping(text);
+        if (typed === null) return null;
+        const saved = this._inventory?.conversations || [];
+        const keys = new Set(saved.map(row => row.key));
+        const all = repoChoices([...saved, ...(this._menuSnapshot?.rows || []).filter(row => !keys.has(row.key))], typed);
+        return {typed, cycle, all, shown: all.slice(0, REPO_CHOICES)};
+    }
+
+    // A list under the search box of folder names the repo: scope being typed can take, matching letters in bold.
+    _showRepoChoices() {
+        this._repoList?.destroy();
+        this._repoList = null;
+        const choices = !this._page && this._isChatList() && this._body ? this._repoChoiceList() : null;
+        if (!choices) return;
+        const list = new St.BoxLayout({vertical: true, style_class: 'tracker-picker-list tracker-repo-list', x_expand: true, y_expand: true,
+            x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
+        for (const [index, choice] of choices.shown.entries()) {
+            const content = new St.BoxLayout({x_expand: true});
+            const name = new St.Label({text: choice.name, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+            highlightHistoryText(name, choices.typed);
+            content.add_child(name);
+            content.add_child(new St.Label({text: `${choice.chats} chat${choice.chats === 1 ? '' : 's'}`,
+                style_class: 'tracker-detail', y_align: Clutter.ActorAlign.CENTER}));
+            const option = new St.Button({child: content, can_focus: false, x_expand: true,
+                style_class: choices.cycle?.index === index ? 'tracker-picker-option tracker-picker-current' : 'tracker-picker-option'});
+            option.connect('clicked', () => {
+                this._search.set_text(`${repoScope(choice.name)} `);
+                this._search.grab_key_focus();
+                this._search.clutter_text.set_cursor_position(-1);
+            });
+            list.add_child(option);
+        }
+        const more = choices.all.length - choices.shown.length;
+        const note = !choices.all.length ? `No folder name contains “${choices.typed}”`
+            : `${more ? `${more} more · ` : ''}Tab steps through, click picks`;
+        list.add_child(new St.Label({text: note, style_class: 'tracker-detail tracker-repo-note'}));
+        const [searchX, searchY] = this._search.get_transformed_position();
+        const [, searchHeight] = this._search.get_transformed_size();
+        const [bodyX, bodyY] = this._body.get_transformed_position();
+        list.translation_x = Math.round(searchX - bodyX);
+        list.translation_y = Math.round(searchY + searchHeight + 3 - bodyY);
+        this._body.add_child(list);
+        this._repoList = list;
     }
 
     _pickerOptions(picker) {
@@ -4235,8 +4368,9 @@ class Tracker {
                 progress.add_child(track);
                 // Its jobs done, right of the bar and kept whole; the status after it wraps.
                 progress.add_child(new St.Label({text: queueCount(queue), y_align: Clutter.ActorAlign.CENTER, style_class: 'tracker-detail'}));
-                const status = [queueStatus(queue), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · ');
-                const detail = new St.Label({text: status, style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+                const status = [queueStatus(queue, true), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · ');
+                const detail = new St.Label({style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+                detail.clutter_text.set_markup(status);
                 // Wrapped, not cut short, so its ETA always shows.
                 detail.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
                 detail.clutter_text.line_wrap = true;
@@ -6180,7 +6314,10 @@ class Tracker {
                     ? 'No inventory yet · press ⟳ to scan saved conversations' : error.message;
             }
             this._historyNote?.set_text(this._historyNoteText());
-            if (this._button.menu.isOpen && this._needsInventory() && !this._page) this._renderRows();
+            if (this._button.menu.isOpen && this._needsInventory() && !this._page) {
+                this._renderRows();
+                if (this._repoList) this._showRepoChoices();
+            }
         });
     }
 
