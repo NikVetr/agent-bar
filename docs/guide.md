@@ -159,7 +159,7 @@ Search saved Claude and Codex chats by title, folder, or words in your messages 
   active in that time.
 - **Filters** beside the search box opens a panel with the same filters as buttons: who wrote the message, the
   provider, a folder from a list of recent ones, and **Since** and **Before**, each with quick choices and a field for
-  a date or age of your own. Each one writes its filter word into the search box, and editing the words in the box
+  a date (YYYY-MM-DD) or age of your own; the calendar button beside a field picks its day from a month calendar. Each one writes its filter word into the search box, and editing the words in the box
   updates the panel. The button shows how many filters are set.
 - While you type `filter:` or a `repo:`, `from:` or `provider:` value, a list under it shows the filters or values that contain what you typed,
   most recently active first, with matching letters in bold. **Tab** fills in the next one and **Shift+Tab** the
@@ -177,7 +177,8 @@ Search saved Claude and Codex chats by title, folder, or words in your messages 
 The index updates nightly. Click **⟳** to scan sooner.
 
 Use the export button in Chats or History to save a Claude or Codex conversation to Downloads and open it. HTML is
-the panel default. You can choose Markdown in **Settings › Dropdown › Export format**. The command-line export uses
+the panel default, laid out as a message thread: your messages on the right and the agent's on the left, each beside a
+badge. You can choose Markdown in **Settings › Dropdown › Export format**. The command-line export uses
 Markdown by default and prints the path without opening the file. Use `agent-bar export <key> [--format html] [--output PATH]`
 to choose the format or destination.
 

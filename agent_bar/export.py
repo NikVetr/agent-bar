@@ -73,28 +73,46 @@ def markdown(title, key, folder, messages, starts=None):
     return '\n'.join(lines)
 
 
+SYMBOLS = {'claude': '✳', 'codex': '⌘'}
+
+
 def page(title, key, folder, messages):
-    agent = NAMES[key.split(':')[0]]
-    blocks = '\n'.join(
-        f'<article class="{role}"><header>{"You" if role == "user" else agent}<time>{when(at)}</time></header>'
-        f'<div class="text">{html.escape(text)}</div></article>' for role, text, at in messages)
+    """The conversation as a message thread: your messages on the right, the agent's on the left, each beside a badge."""
+    provider = key.split(':')[0]
+    agent = NAMES[provider]
+    def block(role, text, at):
+        mine = role == 'user'
+        badge = '<div class="badge" aria-hidden="true">You</div>' if mine else f'<div class="badge" aria-hidden="true">{SYMBOLS[provider]}</div>'
+        return (f'<div class="row {role}">{badge}<article><header>{"You" if mine else agent}<time>{when(at)}</time></header>'
+                f'<div class="text">{html.escape(text)}</div></article></div>')
+    blocks = '\n'.join(block(*message) for message in messages)
     where = f' in <code>{html.escape(folder)}</code>' if folder else ''
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>
-:root {{ --bg: #fbfbfa; --fg: #1d2129; --muted: #69707d; --you: #eef3fb; --agent: #ffffff; --line: #dfe3e8; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg: #16181c; --fg: #e6e8eb; --muted: #9aa3ad; --you: #1e2733; --agent: #1c1f24; --line: #2c3138; }} }}
+:root {{ --bg: #fbfbfa; --fg: #1d2129; --muted: #69707d; --you: #e3ecfa; --you-badge: #3b6fc4; --agent: #ffffff; --line: #dfe3e8;
+  --claude: #c2603e; --codex: #13806e; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg: #16181c; --fg: #e6e8eb; --muted: #9aa3ad; --you: #1f2b3d; --you-badge: #83bafa;
+  --agent: #1c1f24; --line: #2c3138; --claude: #e6a187; --codex: #79cfbf; }} }}
 body {{ margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, sans-serif; }}
 main {{ max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }}
 h1 {{ font-size: 22px; margin: 0 0 4px; }}
 .meta {{ color: var(--muted); font-size: 13px; margin-bottom: 24px; }}
-article {{ border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 12px 0; background: var(--agent); }}
-article.user {{ background: var(--you); }}
-header {{ font-weight: 600; font-size: 13px; display: flex; gap: 12px; margin-bottom: 6px; }}
+.row {{ display: flex; gap: 10px; align-items: flex-start; margin: 14px 0; }}
+.row.user {{ flex-direction: row-reverse; }}
+.badge {{ flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; margin-top: 2px;
+  border: 1.5px solid var(--{provider}); color: var(--{provider}); font-size: 17px; }}
+.row.user .badge {{ border-color: var(--you-badge); color: var(--you-badge); font-size: 11px; font-weight: 600; }}
+article {{ min-width: 0; max-width: 80%; border: 1px solid var(--line); border-radius: 14px; border-top-left-radius: 4px;
+  padding: 10px 14px; background: var(--agent); }}
+.row.user article {{ background: var(--you); border-color: transparent; border-radius: 14px; border-top-right-radius: 4px; }}
+header {{ font-weight: 600; font-size: 13px; display: flex; gap: 12px; margin-bottom: 4px; }}
+.row.user header {{ flex-direction: row-reverse; }}
 time {{ color: var(--muted); font-weight: 400; }}
 .text {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 code {{ font-size: 13px; }}
+@media (max-width: 600px) {{ article {{ max-width: 88%; }} .badge {{ width: 28px; height: 28px; }} }}
 </style></head>
 <body><main><h1>{html.escape(title)}</h1>
 <div class="meta">{agent} conversation <code>{html.escape(key)}</code>{where}. Exported {when(datetime.now().timestamp())} by Agent Bar:

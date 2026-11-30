@@ -197,7 +197,9 @@
 .tracker-filter-segment:hover { background-color: #343a44; }
 .tracker-filter-segment:checked { background-color: #404957; color: #f3f5f8; }
 .tracker-filter-folder { padding: 5px 10px; }
-.tracker-filter-entry { width: 120px; padding: 4px 8px; font-size: 12px; border: 1px solid #505761; border-radius: 6px; background-color: #1d2025; color: #edf0f4; }
+.tracker-filter-custom { spacing: 4px; }
+.tracker-filter-calendar { padding: 6px; }
+.tracker-filter-entry { width: 132px; padding: 4px 8px; font-size: 12px; border: 1px solid #505761; border-radius: 6px; background-color: #1d2025; color: #edf0f4; }
 .tracker-filter-list .tracker-detail { padding-left: 16px; }
 .tracker-filter-list .tracker-filter-note { padding: 4px 10px 2px; font-size: 11px; }
 .tracker-settings-section { font-size: 12px; font-weight: bold; color: #a3acb9; }

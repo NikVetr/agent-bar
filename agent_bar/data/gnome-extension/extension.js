@@ -5,6 +5,7 @@ const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
 const CheckBox = imports.ui.checkBox;
 const MessageTray = imports.ui.messageTray;
+const CalendarUI = imports.ui.calendar;
 const ByteArray = imports.byteArray;
 const ROOT = GLib.build_filenamev([GLib.get_home_dir(), '.local/state/agent-bar']);
 // The agent-bar command; pipx and uv install it in ~/.local/bin, which a GNOME session's PATH may lack.
@@ -3619,7 +3620,7 @@ class Tracker {
         this._body?.destroy();
         this._sideHolder?.destroy();
         this._sideHolder = this._side = this._sidePanel = null;
-        this._pickerList = this._filterList = null;
+        this._pickerList = this._filterList = this._calendar = this._calendarFor = null;
         this._pickerButtons = {};
         this._button.menu.removeAll();
         const snapshot = this._menuSnapshot;
@@ -3709,7 +3710,7 @@ class Tracker {
         if (this._isChatList()) {
             const hint = new St.Label({style_class: 'hint-text', y_align: Clutter.ActorAlign.CENTER});
             const word = key => `<span foreground="${FILTER_COLOR}"><b>${key}:</b></span>`;
-            hint.clutter_text.set_markup(`Search titles and messages · filter with ${word('repo')}[name] or ${word('filter')}`);
+            hint.clutter_text.set_markup(`Search titles and messages · type ${word('filter')} to filter`);
             hint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this._search.hint_actor = hint;
             this._search.set_text(this._chatQuery);
@@ -3925,7 +3926,7 @@ class Tracker {
     _buildFilterPanel() {
         const panel = this._filterPanel;
         /** @type {Record<string, any>} */
-        const controls = this._filterControls = {choices: {}, entries: {}};
+        const controls = this._filterControls = {choices: {}, entries: {}, pickers: {}};
         const today = () => GLib.DateTime.new_now_local().format('%Y-%m-%d');
         controls.today = today;
         /** @param {string} caption @param {any[]} children */
@@ -3952,18 +3953,27 @@ class Tracker {
             }
             return group;
         };
-        // A date or age of one's own; a complete one, or nothing, sets the filter, and anything else waits for more typing.
+        // A date or age of one's own, typed or picked from a calendar; a complete one, or nothing, sets the filter, and
+        // anything else waits for more typing.
         /** @param {string} key */
         const custom = key => {
-            const field = new St.Entry({hint_text: 'date or age', can_focus: true, style_class: 'tracker-filter-entry',
+            const field = new St.Entry({hint_text: 'YYYY-MM-DD or 7d', can_focus: true, style_class: 'tracker-filter-entry',
                 y_align: Clutter.ActorAlign.CENTER});
+            const pick = new St.Button({child: new St.Icon({icon_name: 'x-office-calendar-symbolic', icon_size: 14}), can_focus: true,
+                toggle_mode: true, style_class: 'tracker-copy tracker-row-action', y_align: Clutter.ActorAlign.CENTER,
+                accessible_name: `Pick the ${key === 'after' ? 'first' : 'end'} day from a calendar`});
+            pick.connect('clicked', () => this._toggleCalendar(key, pick));
+            controls.pickers[key] = pick;
             field.clutter_text.connect('text-changed', () => {
                 const value = field.get_text().trim();
                 if (!field.clutter_text.has_key_focus()) return;
                 if (!value || filterMoment(value) !== null) this._setFilter(key, value);
             });
             controls.entries[key] = field;
-            return field;
+            const box = new St.BoxLayout({style_class: 'tracker-filter-custom', y_align: Clutter.ActorAlign.CENTER});
+            box.add_child(field);
+            box.add_child(pick);
+            return box;
         };
         row('From', [segments('from', [['', 'Anyone'], ['user', 'You'], ['agent', 'Agent']])]);
         // History saves Claude and Codex chats; Chats adds the providers of the open ones.
@@ -3986,6 +3996,57 @@ class Tracker {
         row('Before', [segments('before', [['', 'Any time'], ['today', 'Today'], ['7d', '7 days ago'], ['30d', '30 days ago']]),
             custom('before')]);
         this._syncFilterPanel();
+    }
+
+    // A month calendar under a date field's button, on the filter's day or today; clicking a day sets the filter to it.
+    /** @param {string} key @param {any} button */
+    _toggleCalendar(key, button) {
+        const open = this._calendarFor === key;
+        this._closeCalendar();
+        if (open || !this._body) return;
+        const holder = new St.BoxLayout({vertical: true, style_class: 'tracker-picker-list tracker-filter-calendar',
+            x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
+        const calendar = new CalendarUI.Calendar();
+        // With no events to show, Shell 42's calendar makes its days unclickable; each rebuild makes them clickable again.
+        const rebuild = calendar._rebuildCalendar.bind(calendar);
+        calendar._rebuildCalendar = () => {
+            rebuild();
+            for (const day of calendar.get_children()) if (day._date) day.reactive = true;
+        };
+        calendar.setEventSource(new CalendarUI.EmptyEventSource());
+        const value = chatFilters(this._search.text)[key];
+        const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+        if (day) calendar.setDate(new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])));
+        // The month arrows change the selected day too; only a click on a day button picks one.
+        calendar.connect('selected-date-changed', (_calendar, datetime) => {
+            let actor = Clutter.get_current_event()?.get_source();
+            while (actor && actor !== calendar && !actor._date) actor = actor.get_parent();
+            if (!actor?._date) return;
+            // After the click: the calendar finishes updating itself before it goes.
+            const date = datetime.format('%Y-%m-%d');
+            this._later(() => {
+                this._closeCalendar();
+                this._setFilter(key, date);
+            });
+        });
+        holder.add_child(calendar);
+        const [buttonX, buttonY] = button.get_transformed_position();
+        const [buttonWidth, buttonHeight] = button.get_transformed_size();
+        const [bodyX, bodyY] = this._body.get_transformed_position();
+        this._body.add_child(holder);
+        const [, width] = holder.get_preferred_width(-1);
+        holder.translation_x = Math.round(Math.max(0, buttonX + buttonWidth - width - bodyX));
+        holder.translation_y = Math.round(buttonY + buttonHeight + 3 - bodyY);
+        button.checked = true;
+        this._calendar = holder;
+        this._calendarFor = key;
+    }
+
+    _closeCalendar() {
+        if (this._calendar) this._releaseFocus(this._button.menu, this._calendar);
+        this._calendar?.destroy();
+        this._calendar = this._calendarFor = null;
+        for (const pick of Object.values(this._filterControls?.pickers || {})) pick.checked = false;
     }
 
     // Shows the search box's filter words in the panel, and how many are set on the Filters button.
