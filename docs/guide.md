@@ -143,13 +143,25 @@ tickets. [Tickets and scheduled messages](#tickets-and-scheduled-messages) descr
 
 Search saved Claude and Codex chats by title, folder, or words in your messages and the agents' replies.
 
-- Type `memory share` to search all projects or `repo:agent-bar memory share` to narrow the search. Use quotes around
-  folder names with spaces. Every keyword must match the start of a word in the same message.
-- While you type a `repo:` name, a list under the search box shows the folder names that contain what you typed, most
-  recently active first, with matching letters in bold. **Tab** fills in the next one and **Shift+Tab** the previous
-  one; clicking one fills it in. The same list appears on the Chats tab.
-- A message match shows who wrote it and a wrapped excerpt with matching words in bold. A title, folder, or provider
-  match is labeled when no indexed message matches.
+- Type `memory share` to search all projects. Every keyword must match the start of a word in the same message.
+- Filter words narrow the search, anywhere in the box; quote a value with spaces:
+
+  | Filter | Narrows to |
+  | --- | --- |
+  | `repo:agent-bar` | chats in a folder with that name, or under that path |
+  | `from:user`, `from:agent` | messages you wrote, or the agents' replies |
+  | `provider:codex` | chats with that agent (`claude`, `codex`) |
+  | `after:2026-11-20`, `after:7d` | messages from that day on, or from the last 7 days (also `12h`, `2w`) |
+  | `before:2026-11-20`, `before:30d` | messages before that day, or older than 30 days |
+
+  Without search words, `provider:`, `after:` and `before:` list the chats active in that time.
+- While you type a `repo:`, `from:` or `provider:` value, a list under it shows the values that contain what you typed,
+  most recently active first, with matching letters in bold. **Tab** fills in the next one and **Shift+Tab** the
+  previous one; clicking one fills it in. The same list appears on the Chats tab.
+- A message match shows who wrote it, the day, and a wrapped excerpt with matching words in bold. A title, folder, or
+  provider match is labeled when no indexed message matches.
+- The document button beside a message match opens the whole chat as Markdown in VS Code at that match (the one
+  **Show context** is showing, or the newest). It opens in the VS Code window on the chat's folder when one is open.
 - **Show context** expands the selected hit in place. Use **‹** and **›** to visit occurrences within a message and
   move between matching messages, newest message first. At a message boundary, the preview also shows a short excerpt
   of the adjacent message when available.
@@ -359,6 +371,8 @@ agent-bar ticket list   # tickets and what each waits for
 agent-bar inventory     # rescan saved chats
 agent-bar search-history --repo agent-bar "memory share"  # matching messages as JSON; omit --repo for all folders
 agent-bar search-history --conversation <key> --message 2 --hit 1 "memory share"  # context for one occurrence
+agent-bar search-history --from user --after 7d --provider codex "memory share"  # narrowed by author, time and agent
+agent-bar transcript <key> "memory share"  # the chat as Markdown, opened in VS Code at the newest match
 agent-bar export <key> --format html  # a saved chat's messages as HTML or Markdown, in Downloads by default
 agent-bar resume <key>  # reopen a saved chat in VS Code
 agent-bar doctor        # check each part and say how to fix anything missing

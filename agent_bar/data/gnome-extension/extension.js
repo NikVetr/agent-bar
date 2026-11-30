@@ -108,9 +108,13 @@ const APP_MENU_MAX = 300;
 const MENU_SWITCH_DELAY = 500;
 // History rows shown while searching; folders otherwise build rows only when expanded.
 const HISTORY_SEARCH_LIMIT = 40;
-// Folder names the repo: completion lists at most, and the colour that marks a repo: scope in the search box.
-const REPO_CHOICES = 8;
-const REPO_SCOPE_COLOR = '#83bafa';
+// The words that narrow a chat search, what each takes, the most choices a filter's completion list shows, and the
+// colour that marks a filter word in the search box and its hint.
+const SEARCH_FILTERS = [['repo', 'name'], ['from', 'user|agent'], ['provider', 'name'], ['after', 'date'], ['before', 'date']];
+const FILTER_WORD = '(repo|from|provider|after|before):';
+const FILTER_CHOICES = 8;
+const FILTER_COLOR = '#83bafa';
+const AGES = {h: 3600, d: 86400, w: 7 * 86400};
 // Recently active folders a new ticket offers before All lists the rest.
 const TICKET_FOLDERS = 6;
 // Symbol and name of each provider; .tracker-<provider> gives its color. Claude and Codex always have a
@@ -723,7 +727,8 @@ function historyGroups(rows, order = 'activity') {
 /** @typedef {{role: string, text: string}} HistoryNeighbor */
 /** @typedef {{role: string, message: number, messages: number, hit: number, hits: number,
  * parts: string[], before?: HistoryNeighbor, after?: HistoryNeighbor}} HistoryContext */
-/** @typedef {{query: string, repo: string, hits: Map<string, {role: string, excerpt: string, parts?: string[]}>,
+/** @typedef {{query: string, repo: string, role?: string, provider?: string, after?: string, before?: string,
+ * since?: number | null, until?: number | null, signature?: string, hits: Map<string, {role: string, excerpt: string, parts?: string[], at?: number}>,
  * details: Map<string, {context?: HistoryContext, loading: boolean, error: string}>,
  * loading: boolean, error: string, updated?: number, timer: number}} HistoryLookup */
 
@@ -731,7 +736,13 @@ function historyGroups(rows, order = 'activity') {
  * @param {HistoryLookup} lookup */
 function matchesChatSearch(row, lookup) {
     const {repo, query} = lookup;
-    if ((!repo && !query) || lookup.hits.has(row.key)) return true;  // Message hits already respect the repo scope.
+    if (lookup.provider && row.provider !== lookup.provider) return false;
+    if (lookup.hits.has(row.key)) return true;  // Message hits already respect every filter.
+    // Without a message hit, a date filter asks whether the chat was active then, and only messages have authors.
+    const last = row.last ?? row.state_at ?? 0;
+    if ((lookup.since && last < lookup.since) || (lookup.until && (row.started ?? last) >= lookup.until)) return false;
+    if (lookup.role && query) return false;
+    if (!repo && !query) return true;
     const folders = chatFolders(row).map(path => path.toLowerCase());
     return (!repo || folders.some(folder => folder.split('/').includes(repo) || folder === repo ||
         folder.startsWith(repo === '/' ? '/' : repo + '/'))) &&
@@ -743,11 +754,65 @@ function chatFolders(row) {
     return row.folder ? [row.folder] : row.roots?.length ? row.roots : [row.project];
 }
 
-// The repo: scope still being typed at the end of a chat search (quoted or not), or null when there is none.
+// A chat search's filter words (anywhere in it, a value quoted when it has spaces) and the words left to search for.
 /** @param {string} input */
-function repoTyping(input) {
-    const typed = /^\s*repo:(?:"([^"]*)|([^"\s]*))$/.exec(input);
-    return typed ? typed[1] ?? typed[2] : null;
+function chatFilters(input) {
+    /** @type {Record<string, string>} */
+    const filters = {repo: '', from: '', provider: '', after: '', before: ''};
+    const query = input.replace(new RegExp(`(^|\\s)${FILTER_WORD}(?:"([^"]*)"?|(\\S*))`, 'g'),
+        (_all, lead, key, quoted, bare) => { filters[key] = quoted ?? bare; return lead; }).trim().replace(/\s+/g, ' ');
+    if (filters.repo) filters.repo = filters.repo.replace(/\/+$/, '') || '/';
+    return {...filters, query};
+}
+
+// The time an after: or before: value names: the start of a YYYY-MM-DD day (local time) or an age (7d, 12h, 2w) before
+// now; null when it names neither. agent_bar/history_search.py moment() reads them the same way.
+/** @param {string} value */
+function filterMoment(value, now = Date.now() / 1000) {
+    const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (day) {
+        const date = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
+        return date.getMonth() === Number(day[2]) - 1 && date.getDate() === Number(day[3]) ? date.getTime() / 1000 : null;
+    }
+    const age = /^(\d+)([hdw])$/.exec(value);
+    return age ? now - Number(age[1]) * AGES[age[2]] : null;
+}
+
+// The filter word still being typed at the end of a chat search (quoted or not): which filter, what has been typed
+// of its value, and where the word starts; null when there is none.
+/** @param {string} input */
+function filterTyping(input) {
+    const typed = new RegExp(`(^|\\s)${FILTER_WORD}(?:"([^"]*)|([^"\\s]*))$`).exec(input);
+    return typed ? {key: typed[2], typed: typed[3] ?? typed[4], start: typed.index + typed[1].length} : null;
+}
+
+// The values a filter being typed can take that contain `typed`: folder names and providers from the chats, most
+// recently active first, or who wrote a message. Dates have none.
+/** @param {string} key @param {any[]} rows @param {string} typed @returns {{name: string, detail: string}[]} */
+function filterChoices(key, rows, typed) {
+    if (key === 'repo') return repoChoices(rows, typed).map(({name, chats}) => ({name, detail: `${chats} chat${chats === 1 ? '' : 's'}`}));
+    if (key === 'from') return [{name: 'user', detail: 'your messages'}, {name: 'agent', detail: 'the agents’ replies'}]
+        .filter(choice => choice.name.includes(typed.toLowerCase()));
+    if (key !== 'provider') return [];
+    const providers = new Map();
+    for (const row of rows) {
+        if (!row.provider.includes(typed.toLowerCase())) continue;
+        const entry = providers.get(row.provider) || {name: row.provider, chats: 0, last: 0};
+        entry.chats += 1;
+        entry.last = Math.max(entry.last, row.last ?? row.state_at ?? 0);
+        providers.set(row.provider, entry);
+    }
+    return [...providers.values()].sort((a, b) => b.last - a.last)
+        .map(({name, chats}) => ({name, detail: `${chats} chat${chats === 1 ? '' : 's'}`}));
+}
+
+// The command-line options that pass a chat search's filters on: all of them to search-history, or only those on
+// messages (scope = false) to transcript.
+/** @param {HistoryLookup} lookup */
+function filterArgs(lookup, scope = true) {
+    const pairs = [['--repo', scope && lookup.repo], ['--provider', scope && lookup.provider], ['--from', lookup.role],
+        ['--after', lookup.after], ['--before', lookup.before]];
+    return pairs.filter(([, value]) => value).flat();
 }
 
 // Folder names a repo: scope can take whose name contains `typed`, most recently active first, with their chat counts.
@@ -765,9 +830,9 @@ function repoChoices(rows, typed) {
     return [...folders.values()].sort((a, b) => b.last - a.last || a.name.localeCompare(b.name));
 }
 
-/** @param {string} name */
-function repoScope(name) {
-    return /\s/.test(name) ? `repo:"${name}"` : `repo:${name}`;
+/** @param {string} key @param {string} name */
+function filterWord(key, name) {
+    return /\s/.test(name) ? `${key}:"${name}"` : `${key}:${name}`;
 }
 
 // Odd parts are matches. Escape conversation text before giving it to Pango.
@@ -3529,7 +3594,7 @@ class Tracker {
         this._body?.destroy();
         this._sideHolder?.destroy();
         this._sideHolder = this._side = this._sidePanel = null;
-        this._pickerList = this._repoList = null;
+        this._pickerList = this._filterList = null;
         this._pickerButtons = {};
         this._button.menu.removeAll();
         const snapshot = this._menuSnapshot;
@@ -3618,22 +3683,26 @@ class Tracker {
             can_focus: true, x_expand: true, style_class: 'tracker-search'});
         if (this._isChatList()) {
             const hint = new St.Label({style_class: 'hint-text', y_align: Clutter.ActorAlign.CENTER});
-            hint.clutter_text.set_markup(`Search titles and messages · filter with <span foreground="${REPO_SCOPE_COLOR}"><b>repo:</b></span>[name]`);
+            // after: and before: share one entry so the hint fits the box.
+            const word = key => `<span foreground="${FILTER_COLOR}"><b>${key}:</b></span>`;
+            hint.clutter_text.set_markup(`Search · ${SEARCH_FILTERS.filter(([key]) => key !== 'before').map(([key, value]) =>
+                key === 'after' ? `${word('after')}|${word('before')}[${value}]` : `${word(key)}[${value}]`).join(' ')}`);
+            hint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this._search.hint_actor = hint;
             this._search.set_text(this._chatQuery);
-            this._markRepoScope();
-            // Tab and Shift+Tab step through the folder names a repo: scope being typed can complete to.
+            this._markFilters();
+            // Tab and Shift+Tab step through the values the filter being typed can complete to.
             this._search.clutter_text.connect('key-press-event', (_actor, event) => {
                 const key = event.get_key_symbol();
                 if (key !== Clutter.KEY_Tab && key !== Clutter.KEY_ISO_Left_Tab) return Clutter.EVENT_PROPAGATE;
-                const choices = this._repoChoiceList();
+                const choices = this._filterChoiceList();
                 if (!choices?.shown.length) return Clutter.EVENT_PROPAGATE;
                 const back = key === Clutter.KEY_ISO_Left_Tab || !!(event.get_state() & Clutter.ModifierType.SHIFT_MASK);
                 const count = choices.shown.length;
-                const cycle = choices.cycle || {typed: choices.typed, index: -1, text: ''};
+                const cycle = choices.cycle || {...choices.typing, index: -1, text: ''};
                 cycle.index = cycle.index < 0 ? (back ? count - 1 : 0) : (cycle.index + (back ? count - 1 : 1)) % count;
-                cycle.text = repoScope(choices.shown[cycle.index].name);
-                this._repoCycle = cycle;
+                cycle.text = this._search.text.slice(0, cycle.start) + filterWord(cycle.key, choices.shown[cycle.index].name);
+                this._filterCycle = cycle;
                 this._search.set_text(cycle.text);
                 this._search.clutter_text.set_cursor_position(-1);
                 return Clutter.EVENT_STOP;
@@ -3744,9 +3813,9 @@ class Tracker {
             if (this._isChatList()) {
                 // Text entered into the empty box loses its attributes after this handler, so mark it again when idle.
                 const search = this._search;
-                this._markRepoScope();
-                this._later(() => { if (this._search === search) this._markRepoScope(); });
-                this._showRepoChoices();
+                this._markFilters();
+                this._later(() => { if (this._search === search) this._markFilters(); });
+                this._showFilterChoices();
             }
         });
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -3791,70 +3860,75 @@ class Tracker {
         this._pickerList = list;
     }
 
-    // Colours a leading repo: in the search box as the hint shows it.
-    _markRepoScope() {
+    // Colours each filter word in the search box as the hint shows it.
+    _markFilters() {
         const attributes = new Pango.AttrList();
-        const scope = /^\s*repo:/.exec(this._search.text);
-        if (scope) {
-            const [red, green, blue] = [1, 3, 5].map(i => parseInt(REPO_SCOPE_COLOR.slice(i, i + 2), 16) * 257);
+        const text = this._search.text;
+        const [red, green, blue] = [1, 3, 5].map(i => parseInt(FILTER_COLOR.slice(i, i + 2), 16) * 257);
+        for (const word of text.matchAll(new RegExp(`(^|\\s)${FILTER_WORD}`, 'g'))) {
+            // Pango counts bytes, and text before the word can hold more than one byte a character.
+            const start = ByteArray.fromString(text.slice(0, word.index + word[1].length)).length;
             for (const attribute of [Pango.attr_weight_new(Pango.Weight.BOLD), Pango.attr_foreground_new(red, green, blue)]) {
-                attribute.start_index = scope[0].length - 5;
-                attribute.end_index = scope[0].length;
+                attribute.start_index = start;
+                attribute.end_index = start + word[2].length + 1;
                 attributes.insert(attribute);
             }
         }
         this._search.clutter_text.set_attributes(attributes);
     }
 
-    // The folder names for the repo: scope being typed (or, while Tab steps through them, for what was typed before),
-    // or null when no scope is being typed.
-    _repoChoiceList() {
+    // The values for the filter being typed (or, while Tab steps through them, for what was typed before), or null
+    // when no filter is being typed.
+    _filterChoiceList() {
         const text = this._search.text;
-        const cycle = this._repoCycle?.text === text ? this._repoCycle : null;
-        if (!cycle) this._repoCycle = null;
-        const typed = cycle ? cycle.typed : repoTyping(text);
-        if (typed === null) return null;
+        const cycle = this._filterCycle?.text === text ? this._filterCycle : null;
+        if (!cycle) this._filterCycle = null;
+        const typing = cycle || filterTyping(text);
+        if (!typing) return null;
         const saved = this._inventory?.conversations || [];
         const keys = new Set(saved.map(row => row.key));
-        const all = repoChoices([...saved, ...(this._menuSnapshot?.rows || []).filter(row => !keys.has(row.key))], typed);
-        return {typed, cycle, all, shown: all.slice(0, REPO_CHOICES)};
+        const all = filterChoices(typing.key, [...saved, ...(this._menuSnapshot?.rows || []).filter(row => !keys.has(row.key))], typing.typed);
+        return {typing, cycle, all, shown: all.slice(0, FILTER_CHOICES)};
     }
 
-    // A list under the search box of folder names the repo: scope being typed can take, matching letters in bold.
-    _showRepoChoices() {
-        this._repoList?.destroy();
-        this._repoList = null;
-        const choices = !this._page && this._isChatList() && this._body ? this._repoChoiceList() : null;
+    // A list under the search box of the values the filter being typed can take, matching letters in bold.
+    _showFilterChoices() {
+        this._filterList?.destroy();
+        this._filterList = null;
+        const choices = !this._page && this._isChatList() && this._body ? this._filterChoiceList() : null;
         if (!choices) return;
-        const list = new St.BoxLayout({vertical: true, style_class: 'tracker-picker-list tracker-repo-list', x_expand: true, y_expand: true,
+        const {key, typed, start} = choices.typing;
+        const list = new St.BoxLayout({vertical: true, style_class: 'tracker-picker-list tracker-filter-list', x_expand: true, y_expand: true,
             x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
         for (const [index, choice] of choices.shown.entries()) {
             const content = new St.BoxLayout({x_expand: true});
             const name = new St.Label({text: choice.name, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-            highlightHistoryText(name, choices.typed);
+            highlightHistoryText(name, typed);
             content.add_child(name);
-            content.add_child(new St.Label({text: `${choice.chats} chat${choice.chats === 1 ? '' : 's'}`,
-                style_class: 'tracker-detail', y_align: Clutter.ActorAlign.CENTER}));
+            content.add_child(new St.Label({text: choice.detail, style_class: 'tracker-detail', y_align: Clutter.ActorAlign.CENTER}));
             const option = new St.Button({child: content, can_focus: false, x_expand: true,
                 style_class: choices.cycle?.index === index ? 'tracker-picker-option tracker-picker-current' : 'tracker-picker-option'});
             option.connect('clicked', () => {
-                this._search.set_text(`${repoScope(choice.name)} `);
+                this._search.set_text(`${this._search.text.slice(0, start)}${filterWord(key, choice.name)} `);
                 this._search.grab_key_focus();
                 this._search.clutter_text.set_cursor_position(-1);
             });
             list.add_child(option);
         }
         const more = choices.all.length - choices.shown.length;
-        const note = !choices.all.length ? `No folder name contains “${choices.typed}”`
-            : `${more ? `${more} more · ` : ''}Tab steps through, click picks`;
-        list.add_child(new St.Label({text: note, style_class: 'tracker-detail tracker-repo-note'}));
+        const note = ['after', 'before'].includes(key) ? `A date like 2026-11-20, or an age like 7d, 12h or 2w`
+            : !choices.all.length ? `No ${key === 'repo' ? 'folder name' : key === 'from' ? 'author' : 'provider'} contains “${typed}”`
+                : `${more ? `${more} more · ` : ''}Tab steps through, click picks`;
+        list.add_child(new St.Label({text: note, style_class: 'tracker-detail tracker-filter-note'}));
         const [searchX, searchY] = this._search.get_transformed_position();
         const [, searchHeight] = this._search.get_transformed_size();
         const [bodyX, bodyY] = this._body.get_transformed_position();
-        list.translation_x = Math.round(searchX - bodyX);
+        // Under the word being typed, as far right as the box allows.
+        const [, wordX] = this._search.clutter_text.position_to_coords(start);
+        list.translation_x = Math.round(searchX - bodyX + Math.max(0, Math.min(wordX, this._search.width - 320)));
         list.translation_y = Math.round(searchY + searchHeight + 3 - bodyY);
         this._body.add_child(list);
-        this._repoList = list;
+        this._filterList = list;
     }
 
     _pickerOptions(picker) {
@@ -6116,19 +6190,32 @@ class Tracker {
 
     /** @param {string} input @returns {HistoryLookup} */
     _chatSearch(input) {
-        const scope = /^repo:(?:"([^"]+)"|(\S+))(?:\s+|$)/.exec(input.trim());
-        const repo = scope ? (scope[1] || scope[2]).replace(/\/+$/, '') || '/' : '';
-        const query = input.trim().slice(scope?.[0].length || 0).trim();
+        const {query, repo, from, provider, after, before} = chatFilters(input);
+        // A value still being typed that is not yet a valid one narrows nothing; a finished one fails visibly.
+        const typing = filterTyping(input)?.key;
+        const errors = [];
+        const valid = (key, value, ok, message) => {
+            if (!value || ok) return value;
+            if (key !== typing) errors.push(message);
+            return '';
+        };
+        const role = valid('from', from, ['user', 'agent'].includes(from), `from: takes user or agent, not ${from}`);
+        const times = [['after', after], ['before', before]].map(([key, value]) => valid(key, value, filterMoment(value) !== null,
+            `${key}: takes a date like 2026-11-20 or an age like 7d, not ${value}`));
         const updated = this._inventory?.updated;
+        const filters = {query, repo, role, provider, after: times[0], before: times[1]};
+        const signature = JSON.stringify({...filters, errors, updated});
         const previous = this._historyLookup;
-        if (previous && previous.query === query && previous.repo === repo && previous.updated === updated) return previous;
+        if (previous && previous.signature === signature) return previous;
         if (previous?.timer) GLib.source_remove(previous.timer);
+        const searched = !!query && !errors.length;
         /** @type {HistoryLookup} */
-        const lookup = {query, repo, updated, hits: new Map(), details: new Map(), loading: !!query, timer: 0, error: ''};
+        const lookup = {...filters, since: filterMoment(times[0]), until: filterMoment(times[1]), signature, updated,
+            hits: new Map(), details: new Map(), loading: searched, timer: 0, error: errors.join(' · ')};
         this._historyLookup = lookup;
-        if (query) lookup.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        if (searched) lookup.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
             lookup.timer = 0;
-            this._run(['search-history', ...(repo ? ['--repo', repo] : []), '--', query]).then(data => {
+            this._run(['search-history', ...filterArgs(lookup), '--', query]).then(data => {
                 for (const hit of data.results) lookup.hits.set(hit.key, hit);
             }).catch(error => { lookup.error = error.message; }).finally(() => {
                 lookup.loading = false;
@@ -6215,9 +6302,10 @@ class Tracker {
         if (!hit) return;
         const detail = lookup.details.get(key);
         const context = detail?.context;
-        /** @param {string} role @param {string[]} parts @param {boolean} muted */
-        const passage = (role, parts, muted) => {
-            const author = role === 'user' ? 'You' : 'Agent';
+        /** @param {string} role @param {string[]} parts @param {boolean} muted @param {number} [at] */
+        const passage = (role, parts, muted, at) => {
+            const day = at ? `, ${new Date(at * 1000).toLocaleDateString('en-US', {month: 'short', day: 'numeric'})}` : '';
+            const author = (role === 'user' ? 'You' : 'Agent') + day;
             const text = [`${author} · ${parts[0]}`, ...parts.slice(1)];
             const label = new St.Label({text: text.join(''), style_class: muted ? 'tracker-detail tracker-muted' : 'tracker-detail'});
             if (parts.length > 1) highlightHistoryParts(label, text);
@@ -6226,7 +6314,13 @@ class Tracker {
             label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
             box.add_child(label);
         };
-        if (!context) passage(hit.role, hit.parts ?? [hit.excerpt], false);
+        if (!context) passage(hit.role, hit.parts ?? [hit.excerpt], false, hit.at);
+        // The whole chat in VS Code, at the match shown here.
+        const editor = new St.Button({child: new St.Icon({icon_name: 'text-x-generic-symbolic', icon_size: 14}), can_focus: true,
+            accessible_name: 'Open the transcript in VS Code at this match', style_class: 'tracker-copy tracker-row-action'});
+        this._tooltip(editor, 'Open the transcript in VS Code at this match');
+        editor.connect('clicked', () => this._openTranscript(key, lookup, context));
+        actions.insert_child_below(editor, actions.get_last_child());
 
         const toggle = new St.Button({label: detail ? 'Hide context' : 'Show context', can_focus: true,
             accessible_name: detail ? 'Hide context' : 'Show context and browse matching snippets',
@@ -6267,6 +6361,18 @@ class Tracker {
         if (detail?.error) box.add_child(new St.Label({text: detail.error, style_class: 'tracker-warning'}));
     }
 
+    // Writes the chat to Markdown with `agent-bar transcript` and opens it in VS Code at the match: the one the context
+    // view shows, or else the newest.
+    /** @param {string} key @param {HistoryLookup} lookup @param {HistoryContext | undefined} context */
+    async _openTranscript(key, lookup, context) {
+        const at = context ? ['--message', String(context.message), '--hit', String(context.hit)] : [];
+        try {
+            await this._run(['transcript', key, ...at, ...filterArgs(lookup, false), '--', lookup.query]);
+        } catch (error) {
+            if (this._enabled) Main.notifyError('Agent Bar', error instanceof Error ? error.message : String(error));
+        }
+    }
+
     /** @param {HistoryLookup} lookup @param {string} key @param {number} message @param {number | null} occurrence */
     async _loadHistoryContext(lookup, key, message = 1, occurrence = null) {
         const state = {context: lookup.details.get(key)?.context, loading: true, error: ''};
@@ -6275,8 +6381,7 @@ class Tracker {
         try {
             const args = ['search-history', '--conversation', key, '--message', String(message)];
             if (occurrence !== null) args.push('--hit', String(occurrence));
-            if (lookup.repo) args.push('--repo', lookup.repo);
-            const data = await this._run([...args, '--', lookup.query]);
+            const data = await this._run([...args, ...filterArgs(lookup), '--', lookup.query]);
             state.context = data.context;
         } catch (error) { state.error = error instanceof Error ? error.message : String(error); }
         state.loading = false;
@@ -6316,7 +6421,7 @@ class Tracker {
             this._historyNote?.set_text(this._historyNoteText());
             if (this._button.menu.isOpen && this._needsInventory() && !this._page) {
                 this._renderRows();
-                if (this._repoList) this._showRepoChoices();
+                if (this._filterList) this._showFilterChoices();
             }
         });
     }

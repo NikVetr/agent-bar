@@ -73,15 +73,19 @@ reasons for review are separate fields, as is the state of its project’s queue
   chat to check what changed in the project first.
 
 - **Inventory** (`inventory.py`): every saved Claude and Codex chat, rescanned daily at idle priority, reading only
-  appended transcript data. The same pass indexes direct message text in `history-search.sqlite` using SQLite FTS5.
-  The search index and inventory track the file identity and byte offset. Replacing or truncating a transcript rebuilds
-  its entries. Chats and History share a query and hit cache. Message searches run through the CLI after a short typing delay
+  appended transcript data. The same pass indexes direct message text, author and time in `history-search.sqlite`
+  using SQLite FTS5. The search index and inventory track the file identity and byte offset. Replacing or truncating a
+  transcript rebuilds its entries; an index of an older layout (`PRAGMA user_version`) is rebuilt whole on the next
+  scan. Filter words in the search box (`repo:`, `provider:` on conversations; `from:`, `after:`, `before:` on
+  messages) become search-history options. Chats and History share a query and hit cache. Message searches run through the CLI after a short typing delay
   and return one excerpt per matching conversation. Expanding a hit queries that conversation for a bounded passage around the selected occurrence
   and nearby dialogue. The panel loads one passage at a time and keeps its position while the search is open.
 - **Export** (`export.py`): `agent-bar export` reads a conversation's transcript files directly (a Codex thread and
   its continuation files, oldest first) with the same message filter as the History index, keeping each message's
   time, and writes Markdown or self-contained HTML. Output goes to the XDG Downloads folder unless `--output` names a
-  file or folder, and never replaces an existing file.
+  file or folder, and never replaces an existing file. `agent-bar transcript` writes the same Markdown to
+  `transcripts/` in the state folder, replacing its last copy, and opens it with `code --goto` at a search match: the
+  index's message position, checked against the transcript's message text, and the occurrence's offset in it.
 - **Git** (`git.py`). Outside the collection loop, Agent Bar reads `git status` for each open repository every
   20 seconds while the Git tab is active and every five minutes otherwise. It sets `GIT_OPTIONAL_LOCKS=0` so
   an agent working in the repository can take the index lock. It never fetches. For staged or modified files it

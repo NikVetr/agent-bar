@@ -273,21 +273,49 @@ test('a queue row bolds its worker count and escapes the rest of its status', ()
     assert.equal(context.queueStatus({state: 'RUNNING', workers: '0-1-0 P88 EMPTY', elapsed: 600}), '1 worker · running 10m');
 });
 
-test('a repo: scope being typed lists folder names containing it, most recently active first', () => {
-    const {repoTyping, repoChoices, repoScope} = fixture().context;
-    assert.equal(repoTyping('repo:'), '');
-    assert.equal(repoTyping('repo:fle'), 'fle');
-    assert.equal(repoTyping('repo:"my re'), 'my re');
-    assert.equal(repoTyping('repo:flex words'), null);
-    assert.equal(repoTyping('words repo:flex'), null);
-    const rows = [{folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', last: 10},
-        {folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', last: 30},
-        {folder: '/home/test/repos/agent-bar', project: 'x', last: 20}, {roots: ['/home/test/my files'], project: 'x', last: 5}];
-    assert.deepEqual(JSON.parse(JSON.stringify(repoChoices(rows, '').map(c => [c.name, c.chats]))),
-        [['flexible-sum-to-zero', 2], ['agent-bar', 1], ['my files', 1]]);
-    assert.deepEqual(Array.from(repoChoices(rows, 'F'), c => c.name), ['flexible-sum-to-zero', 'my files']);
-    assert.equal(repoScope('agent-bar'), 'repo:agent-bar');
-    assert.equal(repoScope('my files'), 'repo:"my files"');
+test('chat search filters: parsed anywhere, completed while typed, passed on to the command line', () => {
+    const {chatFilters, filterTyping, filterChoices, filterMoment, filterArgs, filterWord} = fixture().context;
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(chatFilters('maple repo:"my repo" from:user oak after:7d')),
+        {repo: 'my repo', from: 'user', provider: '', after: '7d', before: '', query: 'maple oak'});
+    assert.equal(chatFilters('repo:tools/ x').repo, 'tools');
+    assert.equal(chatFilters('see https://x.org notes:a').query, 'see https://x.org notes:a');
+    assert.deepEqual(plain(filterTyping('maple repo:')), {key: 'repo', typed: '', start: 6});
+    assert.deepEqual(plain(filterTyping('from:ag')), {key: 'from', typed: 'ag', start: 0});
+    assert.equal(filterTyping('repo:"my re').typed, 'my re');
+    assert.equal(filterTyping('repo:flex words'), null);
+    const rows = [{folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', provider: 'claude', last: 10},
+        {folder: '/home/test/repos/flexible-sum-to-zero', project: 'x', provider: 'codex', last: 30},
+        {folder: '/home/test/repos/agent-bar', project: 'x', provider: 'claude', last: 20},
+        {roots: ['/home/test/my files'], project: 'x', provider: 'claude', last: 5}];
+    assert.deepEqual(plain(filterChoices('repo', rows, '').map(c => [c.name, c.detail])),
+        [['flexible-sum-to-zero', '2 chats'], ['agent-bar', '1 chat'], ['my files', '1 chat']]);
+    assert.deepEqual(Array.from(filterChoices('repo', rows, 'F'), c => c.name), ['flexible-sum-to-zero', 'my files']);
+    assert.deepEqual(Array.from(filterChoices('provider', rows, ''), c => c.name), ['codex', 'claude']);
+    assert.deepEqual(Array.from(filterChoices('from', rows, 'a'), c => c.name), ['agent']);
+    assert.equal(filterChoices('after', rows, '').length, 0);
+    assert.equal(filterMoment('2026-11-20'), new Date(2026, 10, 20).getTime() / 1000);
+    assert.equal(filterMoment('2d', 1000000), 1000000 - 2 * 86400);
+    for (const bad of ['2026-02-30', 'yesterday', '7x', '']) assert.equal(filterMoment(bad), null);
+    const lookup = {repo: 'tools', provider: 'codex', role: 'user', after: '7d', before: ''};
+    assert.deepEqual(Array.from(filterArgs(lookup)), ['--repo', 'tools', '--provider', 'codex', '--from', 'user', '--after', '7d']);
+    assert.deepEqual(Array.from(filterArgs(lookup, false)), ['--from', 'user', '--after', '7d']);
+    assert.equal(filterWord('repo', 'agent-bar'), 'repo:agent-bar');
+    assert.equal(filterWord('repo', 'my files'), 'repo:"my files"');
+});
+
+test('without a message hit, provider and date filters narrow the chats and an author filter needs one', () => {
+    const {matchesChatSearch} = fixture().context;
+    const row = {key: 'claude:a', provider: 'claude', title: 'Maple notes', project: 'p', folder: '/r/p', started: 100, last: 500};
+    const lookup = extra => ({query: '', repo: '', hits: new Map(), ...extra});
+    assert.equal(matchesChatSearch(row, lookup({provider: 'codex'})), false);
+    assert.equal(matchesChatSearch(row, lookup({provider: 'claude'})), true);
+    assert.equal(matchesChatSearch(row, lookup({since: 400})), true);
+    assert.equal(matchesChatSearch(row, lookup({since: 600})), false);
+    assert.equal(matchesChatSearch(row, lookup({until: 100})), false);
+    assert.equal(matchesChatSearch(row, lookup({query: 'maple'})), true);
+    assert.equal(matchesChatSearch(row, lookup({query: 'maple', role: 'user'})), false);
+    assert.equal(matchesChatSearch(row, lookup({query: 'maple', role: 'user', hits: new Map([['claude:a', {}]])})), true);
 });
 
 test('queue priority prefers the scheduler setting and reads signed monitor priorities without controls', () => {
