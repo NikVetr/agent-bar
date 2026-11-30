@@ -189,11 +189,15 @@
 .tracker-filter-list { min-width: 300px; }
 .tracker-search.tracker-search-with-filters { margin-right: 6px; }
 .tracker-search-filters { margin: 2px 14px 3px 0; padding: 9px 12px; }
-.tracker-filter-panel { margin: 2px 14px 6px; padding: 8px 10px; spacing: 6px; border: 1px solid #3d434d; border-radius: 7px; background-color: #23272d; }
-.tracker-filter-row { spacing: 4px; }
-.tracker-filter-caption { min-width: 76px; font-size: 12px; color: #a6afbd; }
-.tracker-filter-choice { padding: 3px 10px; font-size: 12px; }
-.tracker-filter-entry { width: 150px; padding: 4px 8px; font-size: 12px; border: 1px solid #505761; border-radius: 6px; background-color: #1d2025; color: #edf0f4; }
+.tracker-filter-panel { margin: 2px 14px 6px; padding: 10px 12px; spacing: 8px; border: 1px solid #3d434d; border-radius: 7px; background-color: #23272d; }
+.tracker-filter-row { spacing: 8px; }
+.tracker-filter-caption { width: 70px; font-size: 12px; color: #a6afbd; }
+.tracker-filter-segments { padding: 2px; spacing: 2px; border-radius: 7px; background-color: #1b1e23; }
+.tracker-filter-segment { padding: 4px 8px; border-radius: 5px; font-size: 12px; color: #b4bbc5; }
+.tracker-filter-segment:hover { background-color: #343a44; }
+.tracker-filter-segment:checked { background-color: #404957; color: #f3f5f8; }
+.tracker-filter-folder { padding: 5px 10px; }
+.tracker-filter-entry { width: 120px; padding: 4px 8px; font-size: 12px; border: 1px solid #505761; border-radius: 6px; background-color: #1d2025; color: #edf0f4; }
 .tracker-filter-list .tracker-detail { padding-left: 16px; }
 .tracker-filter-list .tracker-filter-note { padding: 4px 10px 2px; font-size: 11px; }
 .tracker-settings-section { font-size: 12px; font-weight: bold; color: #a3acb9; }

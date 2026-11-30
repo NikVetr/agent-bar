@@ -304,6 +304,17 @@ test('chat search filters: parsed anywhere, completed while typed, passed on to 
     assert.equal(filterWord('repo', 'my files'), 'repo:"my files"');
 });
 
+test('a filter: prefix works like the bare word, and typing filter: completes the filter names', () => {
+    const {chatFilters, filterTyping, filterChoices, completedWord} = fixture().context;
+    const parsed = chatFilters('filter:repo:tools maple filter:from:user');
+    assert.deepEqual([parsed.repo, parsed.from, parsed.query], ['tools', 'user', 'maple']);
+    assert.deepEqual(JSON.parse(JSON.stringify(filterTyping('maple filter:re'))), {key: 'filter', typed: 're', start: 6});
+    assert.deepEqual(JSON.parse(JSON.stringify(filterTyping('filter:repo:ag'))), {key: 'repo', typed: 'ag', start: 0});
+    assert.deepEqual(Array.from(filterChoices('filter', [], 'e'), c => c.name), ['repo', 'provider', 'after', 'before']);
+    assert.equal(completedWord('filter', 'repo'), 'filter:repo:');
+    assert.equal(completedWord('repo', 'my files'), 'repo:"my files"');
+});
+
 test('the filter panel sets one filter word, filter words first', () => {
     const {withFilter} = fixture().context;
     assert.equal(withFilter('maple oak', 'from', 'user'), 'from:user maple oak');

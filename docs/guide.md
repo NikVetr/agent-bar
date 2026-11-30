@@ -144,7 +144,8 @@ tickets. [Tickets and scheduled messages](#tickets-and-scheduled-messages) descr
 Search saved Claude and Codex chats by title, folder, or words in your messages and the agents' replies.
 
 - Type `memory share` to search all projects. Every keyword must match the start of a word in the same message.
-- Filter words narrow the search, anywhere in the box; quote a value with spaces:
+- Filter words narrow the search, anywhere in the box; quote a value with spaces. Each can also be written with a
+  `filter:` prefix (`filter:repo:agent-bar`), and typing `filter:` lists them:
 
   | Filter | Narrows to |
   | --- | --- |
@@ -157,9 +158,10 @@ Search saved Claude and Codex chats by title, folder, or words in your messages 
   Without search words, `provider:` narrows the list to that agent's chats, and `after:` and `before:` to the chats
   active in that time.
 - **Filters** beside the search box opens a panel with the same filters as buttons: who wrote the message, the
-  provider, a folder from a list of recent ones, a quick period, and a range of dates. Each one writes its filter word
-  into the search box, and editing the words in the box updates the panel. The button shows how many filters are set.
-- While you type a `repo:`, `from:` or `provider:` value, a list under it shows the values that contain what you typed,
+  provider, a folder from a list of recent ones, and **Since** and **Before**, each with quick choices and a field for
+  a date or age of your own. Each one writes its filter word into the search box, and editing the words in the box
+  updates the panel. The button shows how many filters are set.
+- While you type `filter:` or a `repo:`, `from:` or `provider:` value, a list under it shows the filters or values that contain what you typed,
   most recently active first, with matching letters in bold. **Tab** fills in the next one and **Shift+Tab** the
   previous one; clicking one fills it in. The same list appears on the Chats tab.
 - A message match shows who wrote it, the day, and a wrapped excerpt with matching words in bold. A title, folder, or

@@ -111,7 +111,10 @@ const HISTORY_SEARCH_LIMIT = 40;
 // The words that narrow a chat search, what each takes, the most choices a filter's completion list shows, and the
 // colour that marks a filter word in the search box and its hint.
 const SEARCH_FILTERS = [['repo', 'name'], ['from', 'user|agent'], ['provider', 'name'], ['after', 'date'], ['before', 'date']];
-const FILTER_WORD = '(repo|from|provider|after|before):';
+// Each filter word may also be written with a filter: prefix (filter:repo:name), which typing filter: completes.
+const FILTER_WORD = '(?:filter:)?(repo|from|provider|after|before):';
+const FILTER_KEYS = {repo: 'a folder', from: 'you or the agent', provider: 'Claude, Codex…', after: 'from a date on',
+    before: 'before a date'};
 const FILTER_CHOICES = 8;
 const FILTER_COLOR = '#83bafa';
 const AGES = {h: 3600, d: 86400, w: 7 * 86400};
@@ -783,13 +786,18 @@ function filterMoment(value, now = Date.now() / 1000) {
 /** @param {string} input */
 function filterTyping(input) {
     const typed = new RegExp(`(^|\\s)${FILTER_WORD}(?:"([^"]*)|([^"\\s]*))$`).exec(input);
-    return typed ? {key: typed[2], typed: typed[3] ?? typed[4], start: typed.index + typed[1].length} : null;
+    if (typed) return {key: typed[2], typed: typed[3] ?? typed[4], start: typed.index + typed[1].length};
+    // filter: and part of a filter's name: the filters are the choices.
+    const named = /(^|\s)filter:([a-z]*)$/.exec(input);
+    return named ? {key: 'filter', typed: named[2], start: named.index + named[1].length} : null;
 }
 
 // The values a filter being typed can take that contain `typed`: folder names and providers from the chats, most
 // recently active first, or who wrote a message. Dates have none.
 /** @param {string} key @param {any[]} rows @param {string} typed @returns {{name: string, detail: string}[]} */
 function filterChoices(key, rows, typed) {
+    if (key === 'filter') return Object.entries(FILTER_KEYS).filter(([name]) => name.includes(typed.toLowerCase()))
+        .map(([name, detail]) => ({name, detail}));
     if (key === 'repo') return repoChoices(rows, typed).map(({name, chats}) => ({name, detail: `${chats} chat${chats === 1 ? '' : 's'}`}));
     if (key === 'from') return [{name: 'user', detail: 'your messages'}, {name: 'agent', detail: 'the agents’ replies'}]
         .filter(choice => choice.name.includes(typed.toLowerCase()));
@@ -844,6 +852,12 @@ function withFilter(input, key, value) {
 /** @param {string} key @param {string} name */
 function filterWord(key, name) {
     return /\s/.test(name) ? `${key}:"${name}"` : `${key}:${name}`;
+}
+
+// What a completion choice writes over the word being typed: a filter's name leaves its value to be typed next.
+/** @param {string} key @param {string} name */
+function completedWord(key, name) {
+    return key === 'filter' ? `filter:${name}:` : filterWord(key, name);
 }
 
 // Odd parts are matches. Escape conversation text before giving it to Pango.
@@ -3694,10 +3708,8 @@ class Tracker {
             can_focus: true, x_expand: true, style_class: 'tracker-search'});
         if (this._isChatList()) {
             const hint = new St.Label({style_class: 'hint-text', y_align: Clutter.ActorAlign.CENTER});
-            // after: and before: share one entry so the hint fits the box.
             const word = key => `<span foreground="${FILTER_COLOR}"><b>${key}:</b></span>`;
-            hint.clutter_text.set_markup(`Search · ${SEARCH_FILTERS.filter(([key]) => key !== 'before').map(([key, value]) =>
-                key === 'after' ? `${word('after')}|${word('before')}[${value}]` : `${word(key)}[${value}]`).join(' ')}`);
+            hint.clutter_text.set_markup(`Search titles and messages · filter with ${word('repo')}[name] or ${word('filter')}`);
             hint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this._search.hint_actor = hint;
             this._search.set_text(this._chatQuery);
@@ -3712,7 +3724,7 @@ class Tracker {
                 const count = choices.shown.length;
                 const cycle = choices.cycle || {...choices.typing, index: -1, text: ''};
                 cycle.index = cycle.index < 0 ? (back ? count - 1 : 0) : (cycle.index + (back ? count - 1 : 1)) % count;
-                cycle.text = this._search.text.slice(0, cycle.start) + filterWord(cycle.key, choices.shown[cycle.index].name);
+                cycle.text = this._search.text.slice(0, cycle.start) + completedWord(cycle.key, choices.shown[cycle.index].name);
                 this._filterCycle = cycle;
                 this._search.set_text(cycle.text);
                 this._search.clutter_text.set_cursor_position(-1);
@@ -3901,7 +3913,8 @@ class Tracker {
 
     /** @param {string} key @param {string} value */
     _setFilter(key, value) {
-        this._search.set_text(withFilter(this._search.text, key, value));
+        this._panelEdit = true;
+        try { this._search.set_text(withFilter(this._search.text, key, value)); } finally { this._panelEdit = false; }
         this._search.clutter_text.set_cursor_position(-1);
         // Clicking a toggle flips it; an unchanged search does not re-sync it.
         this._syncFilterPanel();
@@ -3913,38 +3926,37 @@ class Tracker {
         const panel = this._filterPanel;
         /** @type {Record<string, any>} */
         const controls = this._filterControls = {choices: {}, entries: {}};
+        const today = () => GLib.DateTime.new_now_local().format('%Y-%m-%d');
+        controls.today = today;
         /** @param {string} caption @param {any[]} children */
         const row = (caption, children) => {
-            const line = new St.BoxLayout({style_class: 'tracker-filter-row'});
+            const line = new St.BoxLayout({style_class: 'tracker-filter-row', x_expand: true});
             line.add_child(new St.Label({text: caption, style_class: 'tracker-filter-caption', y_align: Clutter.ActorAlign.CENTER}));
             for (const child of children) line.add_child(child);
             panel.add_child(line);
         };
-        const today = () => GLib.DateTime.new_now_local().format('%Y-%m-%d');
-        controls.today = today;
-        /** @param {string} key @param {[string, string][]} options */
-        const choices = (key, options) => options.map(([value, label]) => {
-            const button = new St.Button({label, can_focus: true, toggle_mode: true, style_class: 'tracker-filter tracker-filter-choice',
-                y_align: Clutter.ActorAlign.CENTER});
-            button.connect('clicked', () => this._setFilter(key, value === 'today' ? today() : value));
-            (controls.choices[key] ??= new Map()).set(value, button);
-            return button;
-        });
-        row('From', choices('from', [['', 'Anyone'], ['user', 'You'], ['agent', 'Agent']]));
-        const providers = filterChoices('provider', this._filterRows(), '').map(({name}) => [name, PROVIDERS[name]?.[1] || name]);
-        row('Provider', choices('provider', [['', 'Any'], ...providers]));
-        const folder = new St.Button({can_focus: true, toggle_mode: true, style_class: 'tracker-picker', y_align: Clutter.ActorAlign.CENTER,
-            child: new St.Label({style_class: 'tracker-picker-value', y_align: Clutter.ActorAlign.CENTER})});
-        folder.connect('clicked', () => this._togglePicker('repo'));
-        this._pickerButtons.repo = folder;
-        controls.folder = folder;
-        row('Folder', [folder]);
-        row('Since', choices('after', [['', 'Any time'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']]));
+        // A row of options sharing the row's width, one of them chosen.
+        /** @param {string} key @param {[string, string, string?][]} options value, label and provider */
+        const segments = (key, options) => {
+            const group = new St.BoxLayout({style_class: 'tracker-filter-segments', x_expand: true});
+            for (const [value, label, provider] of options) {
+                const content = new St.BoxLayout({x_align: Clutter.ActorAlign.CENTER});
+                if (provider) content.add_child(new St.Label({text: `${PROVIDERS[provider]?.[0] || '•'} `, style_class: `tracker-${provider}`,
+                    y_align: Clutter.ActorAlign.CENTER}));
+                content.add_child(new St.Label({text: label, style_class: provider ? `tracker-${provider}` : '', y_align: Clutter.ActorAlign.CENTER}));
+                const button = new St.Button({child: content, can_focus: true, toggle_mode: true, x_expand: true,
+                    style_class: 'tracker-filter-segment', accessible_name: `${key}: ${label}`});
+                button.connect('clicked', () => this._setFilter(key, value === 'today' ? today() : value));
+                (controls.choices[key] ??= new Map()).set(value, button);
+                group.add_child(button);
+            }
+            return group;
+        };
+        // A date or age of one's own; a complete one, or nothing, sets the filter, and anything else waits for more typing.
         /** @param {string} key */
-        const entry = key => {
-            const field = new St.Entry({hint_text: 'YYYY-MM-DD or 7d', can_focus: true, style_class: 'tracker-filter-entry',
+        const custom = key => {
+            const field = new St.Entry({hint_text: 'date or age', can_focus: true, style_class: 'tracker-filter-entry',
                 y_align: Clutter.ActorAlign.CENTER});
-            // A complete date or age, or nothing, sets the filter; anything else waits for more typing.
             field.clutter_text.connect('text-changed', () => {
                 const value = field.get_text().trim();
                 if (!field.clutter_text.has_key_focus()) return;
@@ -3953,8 +3965,26 @@ class Tracker {
             controls.entries[key] = field;
             return field;
         };
-        row('Between', [entry('after'), new St.Label({text: 'and', style_class: 'tracker-detail', y_align: Clutter.ActorAlign.CENTER}),
-            entry('before')]);
+        row('From', [segments('from', [['', 'Anyone'], ['user', 'You'], ['agent', 'Agent']])]);
+        // History saves Claude and Codex chats; Chats adds the providers of the open ones.
+        const open = this._view === 'history' ? [] : (this._menuSnapshot?.rows || []).map(chat => chat.provider);
+        const providers = [...new Set([...PINNED, ...open])].sort((a, b) =>
+            Object.keys(PROVIDERS).indexOf(a) - Object.keys(PROVIDERS).indexOf(b));
+        row('Provider', [segments('provider', [['', 'Any'], ...providers.map(name =>
+            /** @type {[string, string, string]} */ ([name, PROVIDERS[name]?.[1] || name, name]))])]);
+        const folderLabel = new St.Label({style_class: 'tracker-picker-value', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        const folderContent = new St.BoxLayout({x_expand: true});
+        folderContent.add_child(folderLabel);
+        folderContent.add_child(new St.Label({text: '▾', style_class: 'tracker-picker-caption', y_align: Clutter.ActorAlign.CENTER}));
+        const folder = new St.Button({child: folderContent, can_focus: true, toggle_mode: true, x_expand: true,
+            style_class: 'tracker-picker tracker-filter-folder', accessible_name: 'Folder'});
+        folder.connect('clicked', () => this._togglePicker('repo'));
+        this._pickerButtons.repo = folder;
+        controls.folder = folderLabel;
+        row('Folder', [folder]);
+        row('Since', [segments('after', [['', 'Any time'], ['today', 'Today'], ['7d', '7 days'], ['30d', '30 days']]), custom('after')]);
+        row('Before', [segments('before', [['', 'Any time'], ['today', 'Today'], ['7d', '7 days ago'], ['30d', '30 days ago']]),
+            custom('before')]);
         this._syncFilterPanel();
     }
 
@@ -3965,13 +3995,18 @@ class Tracker {
         /** @type {Record<string, string>} */
         const filters = chatFilters(this._search.text);
         const today = controls.today();
+        const chosen = {};
         for (const [key, buttons] of Object.entries(controls.choices)) {
-            const value = key === 'after' && filters.after === today ? 'today' : filters[key];
+            const value = ['after', 'before'].includes(key) && filters[key] === today ? 'today' : filters[key];
+            chosen[key] = buttons.has(value);
             for (const [option, button] of buttons) button.checked = option === value;
         }
-        controls.folder.child.text = `${filters.repo || 'Any folder'} ▾`;
-        for (const [key, field] of Object.entries(controls.entries))
-            if (!field.clutter_text.has_key_focus() && field.get_text() !== filters[key]) field.set_text(filters[key]);
+        controls.folder.text = filters.repo || 'Any folder';
+        // A custom date shows in its field; one the options name leaves the field empty.
+        for (const [key, field] of Object.entries(controls.entries)) {
+            const own = chosen[key] ? '' : filters[key];
+            if (!field.clutter_text.has_key_focus() && field.get_text() !== own) field.set_text(own);
+        }
         const count = SEARCH_FILTERS.filter(([key]) => filters[key]).length;
         this._filterToggle.label = `Filters${count ? ` · ${count}` : ''} ▾`;
         this._filterToggle.style_class = `tracker-picker tracker-search-filters${count ? ' tracker-picker-active' : ''}`;
@@ -3982,12 +4017,12 @@ class Tracker {
         const attributes = new Pango.AttrList();
         const text = this._search.text;
         const [red, green, blue] = [1, 3, 5].map(i => parseInt(FILTER_COLOR.slice(i, i + 2), 16) * 257);
-        for (const word of text.matchAll(new RegExp(`(^|\\s)${FILTER_WORD}`, 'g'))) {
+        for (const word of text.matchAll(new RegExp(`(^|\\s)(?:${FILTER_WORD}|filter:(?=[a-z]*$))`, 'g'))) {
             // Pango counts bytes, and text before the word can hold more than one byte a character.
             const start = ByteArray.fromString(text.slice(0, word.index + word[1].length)).length;
             for (const attribute of [Pango.attr_weight_new(Pango.Weight.BOLD), Pango.attr_foreground_new(red, green, blue)]) {
                 attribute.start_index = start;
-                attribute.end_index = start + word[2].length + 1;
+                attribute.end_index = start + word[0].length - word[1].length;
                 attributes.insert(attribute);
             }
         }
@@ -4010,6 +4045,8 @@ class Tracker {
     _showFilterChoices() {
         this._filterList?.destroy();
         this._filterList = null;
+        // The panel sets whole words; the list is for typing them.
+        if (this._panelEdit) return;
         const choices = !this._page && this._isChatList() && this._body ? this._filterChoiceList() : null;
         if (!choices) return;
         const {key, typed, start} = choices.typing;
@@ -4024,7 +4061,7 @@ class Tracker {
             const option = new St.Button({child: content, can_focus: false, x_expand: true,
                 style_class: choices.cycle?.index === index ? 'tracker-picker-option tracker-picker-current' : 'tracker-picker-option'});
             option.connect('clicked', () => {
-                this._search.set_text(`${this._search.text.slice(0, start)}${filterWord(key, choice.name)} `);
+                this._search.set_text(`${this._search.text.slice(0, start)}${completedWord(key, choice.name)}${key === 'filter' ? '' : ' '}`);
                 this._search.grab_key_focus();
                 this._search.clutter_text.set_cursor_position(-1);
             });
@@ -4032,7 +4069,7 @@ class Tracker {
         }
         const more = choices.all.length - choices.shown.length;
         const note = ['after', 'before'].includes(key) ? `A date like 2026-11-20, or an age like 7d, 12h or 2w`
-            : !choices.all.length ? `No ${key === 'repo' ? 'folder name' : key === 'from' ? 'author' : 'provider'} contains “${typed}”`
+            : !choices.all.length ? `No ${{repo: 'folder name', from: 'author', filter: 'filter'}[key] || 'provider'} contains “${typed}”`
                 : `${more ? `${more} more · ` : ''}Tab steps through, click picks`;
         list.add_child(new St.Label({text: note, style_class: 'tracker-detail tracker-filter-note'}));
         const [searchX, searchY] = this._search.get_transformed_position();
@@ -6309,6 +6346,9 @@ class Tracker {
 
     /** @param {string} input @returns {HistoryLookup} */
     _chatSearch(input) {
+        // A filter: still choosing its filter is not a search word.
+        const naming = filterTyping(input);
+        if (naming?.key === 'filter') input = input.slice(0, naming.start);
         const {query, repo, from, provider, after, before} = chatFilters(input);
         // A value still being typed that is not yet a valid one narrows nothing; a finished one fails visibly.
         const typing = filterTyping(input)?.key;
