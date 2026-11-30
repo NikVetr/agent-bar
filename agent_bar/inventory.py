@@ -91,7 +91,7 @@ def build(home=None, previous=None, index=None):
             message = history_search.dialogue(line, provider)
             if message:
                 if message[0] == 'user' and totals['prompts'] == prompts: totals['prompts'] += 1
-                insert('INSERT INTO messages(key,role,body) VALUES(?,?,?)', (key, *message))
+                insert('INSERT INTO messages(key,role,at,body) VALUES(?,?,?,?)', (key, message[0], history_search.stamp(line), message[1]))
         state = scan(path, state, index_line)
         index.execute('INSERT OR REPLACE INTO sources(key,path,inode,offset) VALUES(?,?,?,?)',
                       (key, str(path), state['inode'], state['offset']))
@@ -147,7 +147,7 @@ def refresh():
         history_search.initialize(db)
         previous = json.loads(OUTPUT.read_text()) if OUTPUT.exists() else None
         inventory = build(previous=previous, index=db)
-        db.execute('PRAGMA user_version=1')
+        db.execute(f'PRAGMA user_version={history_search.VERSION}')
         atomic_json(OUTPUT, inventory)
     return {'ok': True, 'conversations': len(inventory['conversations']), 'seconds': round(time.time() - started, 1),
             'invalid_lines': sum(s.get('invalid_lines', 0) for s in inventory['files'].values())}

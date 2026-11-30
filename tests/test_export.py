@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +40,26 @@ class ExportTests(unittest.TestCase):
         self.assertNotEqual(first['path'], second['path'])
         page = Path(export.export('claude:abc', 'html', str(self.home / 'out'), home=self.home, root=self.home)['path']).read_text()
         self.assertIn('Plot the &lt;fits&gt; v1.2', page)
+
+    def test_a_transcript_opens_at_the_matching_occurrence(self):
+        from unittest.mock import patch
+        from agent_bar import history_search
+        with sqlite3.connect(self.home / 'history-search.sqlite') as db:
+            history_search.initialize(db)
+            db.execute(f'PRAGMA user_version={history_search.VERSION}')
+            db.execute("INSERT INTO sources(key,folder,title) VALUES ('claude:abc','/work/demo','Demo')")
+            db.executemany("INSERT INTO messages(key,role,body) VALUES ('claude:abc',?,?)",
+                           [('user', 'Plot the <fits> v1.2'), ('assistant', 'Done: see fig.png')])
+        with patch.object(export.shutil, 'which', lambda name: '/bin/code' if name == 'code' else None), \
+                patch.object(export.subprocess, 'Popen') as popen:
+            result = export.transcript('claude:abc', 'fig', home=self.home, root=self.home)
+            lines = Path(result['path']).read_text().splitlines()
+            self.assertEqual(lines[result['line'] - 1][result['column'] - 1:], 'fig.png')
+            self.assertEqual(popen.call_args[0][0], ['/bin/code', '--goto', f"{result['path']}:{result['line']}:{result['column']}"])
+            top = export.transcript('claude:abc', home=self.home, root=self.home)
+            self.assertEqual((top['line'], top['column'], top['path']), (1, 1, result['path']))
+            with self.assertRaisesRegex(ValueError, 'no longer available'):
+                export.transcript('claude:abc', 'fig', 2, home=self.home, root=self.home)
 
     def test_unknown_conversations_and_providers_fail_clearly(self):
         with self.assertRaisesRegex(ValueError, 'No saved transcript'):

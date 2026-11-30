@@ -102,10 +102,10 @@ class HistorySearchTests(unittest.TestCase):
             path = Path(tmp) / 'history.sqlite'
             with sqlite3.connect(path) as db:
                 history_search.initialize(db)
-                db.execute('PRAGMA user_version=1')
+                db.execute(f'PRAGMA user_version={history_search.VERSION}')
                 db.execute("INSERT INTO sources(key,folder,title) VALUES ('a','/repo','Title')")
                 body = 'x' * 500 + ' <Démultiplexing> & demux 🐈 ' + 'y' * 250
-                db.execute("INSERT INTO messages VALUES ('a','assistant',?)", (body,))
+                db.execute("INSERT INTO messages(key,role,body) VALUES ('a','assistant',?)", (body,))
             hit, = history_search.search('demu', path=path)['results']
             self.assertEqual(hit['parts'][1::2], ['Démultiplexing', 'demux'])
             self.assertEqual(''.join(hit['parts']), hit['excerpt'])
@@ -118,9 +118,9 @@ class HistorySearchTests(unittest.TestCase):
             path = Path(tmp) / 'history.sqlite'
             with sqlite3.connect(path) as db:
                 history_search.initialize(db)
-                db.execute('PRAGMA user_version=1')
+                db.execute(f'PRAGMA user_version={history_search.VERSION}')
                 db.execute("INSERT INTO sources(key,folder,title) VALUES ('a','/repo','Title')")
-                db.executemany('INSERT INTO messages VALUES (?,?,?)', [
+                db.executemany('INSERT INTO messages(key,role,body) VALUES (?,?,?)', [
                     ('a', 'user', 'Maple and oak?'), ('a', 'assistant', 'A short reply.'),
                     ('b', 'assistant', 'Another conversation.'),
                     ('a', 'user', 'maple ' + 'filler ' * 110 + 'Dwarf maple & oak.'),
@@ -146,3 +146,44 @@ class HistorySearchTests(unittest.TestCase):
                     context(message, hit)
             with self.assertRaisesRegex(ValueError, 'outside the current search'):
                 history_search.search('mapl', '/other', path, conversation='a')
+
+    def test_filters_narrow_messages_by_author_and_time_and_conversations_by_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'history.sqlite'
+            day = history_search.moment('2026-11-20')
+            with sqlite3.connect(path) as db:
+                history_search.initialize(db)
+                db.execute(f'PRAGMA user_version={history_search.VERSION}')
+                db.executemany("INSERT INTO sources(key,folder,title) VALUES (?,'/repo','Title')", [('claude:a',), ('codex:b',)])
+                db.executemany('INSERT INTO messages(key,role,at,body) VALUES (?,?,?,?)', [
+                    ('claude:a', 'user', day - 3600, 'old maple question'), ('claude:a', 'assistant', day + 3600, 'new maple reply'),
+                    ('codex:b', 'user', day + 7200, 'maple from codex')])
+            def found(**filters):
+                return sorted((r['key'], r['excerpt']) for r in history_search.search('maple', path=path, **filters)['results'])
+            self.assertEqual(found(), [('claude:a', 'new maple reply'), ('codex:b', 'maple from codex')])
+            self.assertEqual(found(role='user'), [('claude:a', 'old maple question'), ('codex:b', 'maple from codex')])
+            self.assertEqual(found(before='2026-11-20'), [('claude:a', 'old maple question')])
+            self.assertEqual(found(after='2026-11-20', role='user'), [('codex:b', 'maple from codex')])
+            self.assertEqual(found(provider='Codex'), [('codex:b', 'maple from codex')])
+            context = history_search.search('maple', path=path, conversation='claude:a', role='agent')['context']
+            self.assertEqual((context['messages'], context['role']), (1, 'assistant'))
+            self.assertEqual(history_search.located('claude:a', 'maple', path=path, role='user'), (1, 'old maple question', 4))
+            self.assertAlmostEqual(history_search.moment('2d', now=day), day - 2 * 86400)
+            for bad in [{'role': 'robot'}, {'after': 'yesterday'}, {'before': '2026-13-01'}]:
+                with self.assertRaises(ValueError): found(**bad)
+
+    def test_an_index_of_an_older_layout_is_rebuilt_with_message_times(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            index, output = home/'index.sqlite', home/'inventory.json'
+            path = home/'.claude/projects/p/11111111-2222-3333-4444-555555555555.jsonl'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'pear tart'}, 'cwd': '/repos/r',
+                                        'timestamp': '2026-11-01T12:00:00Z'}, separators=(',', ':')) + '\n')
+            with sqlite3.connect(index) as db:
+                db.execute('CREATE VIRTUAL TABLE messages USING fts5(key UNINDEXED, role UNINDEXED, body)')
+                db.execute('PRAGMA user_version=1')
+            with patch.object(inventory, 'OUTPUT', output), patch.object(history_search, 'INDEX', index), patch('pathlib.Path.home', return_value=home):
+                inventory.refresh()
+            hit, = history_search.search('pear', path=index)['results']
+            self.assertEqual(hit['at'], history_search.epoch('2026-11-01T12:00:00Z'))

@@ -40,16 +40,22 @@ def build(out=None):
     return out
 
 
-def in_folder(folder, request, feature, what, root=ROOT):
-    """Have the VS Code window on `folder` carry out `request` (reopen a chat, or start one with a prompt): `code`
-    focuses the window open there, or opens one, and the first bridge on the folder takes the request. A window open
-    since before its bridge had `feature` must be reloaded first."""
-    if not Path(folder).is_dir(): raise ValueError(f'Its folder no longer exists: {folder}')
+def folder_windows(folder, root=ROOT):
+    """The open VS Code windows on `folder`, as their bridges last reported them."""
     live = []
     for path in (Path(root) / 'windows').glob('*.json'):
         try: window = json.loads(path.read_text())
         except (OSError, ValueError): continue
         if folder in window.get('roots', []) and time.time() - window.get('updated', 0) < 15: live.append(window)
+    return live
+
+
+def in_folder(folder, request, feature, what, root=ROOT):
+    """Have the VS Code window on `folder` carry out `request` (reopen a chat, or start one with a prompt): `code`
+    focuses the window open there, or opens one, and the first bridge on the folder takes the request. A window open
+    since before its bridge had `feature` must be reloaded first."""
+    if not Path(folder).is_dir(): raise ValueError(f'Its folder no longer exists: {folder}')
+    live = folder_windows(folder, root)
     if live and not any(window.get(feature) for window in live):
         raise ValueError(f'The VS Code window on {Path(folder).name} started before it could {what}; '
                          'run Developer: Reload Window in it, then retry')

@@ -52,6 +52,17 @@ def main():
     search.add_argument('--conversation', help='show context for a hit in this saved conversation')
     search.add_argument('--message', type=int, default=1, help='matching message number, newest first')
     search.add_argument('--hit', type=int, help='occurrence in the message (1-based, or -1 for the last)')
+    transcript = subs.add_parser('transcript', help="write a saved conversation to Markdown and open it in VS Code, at a "
+                                 "search's matching message when given a query (JSON result)")
+    transcript.add_argument('key', help='conversation key, e.g. claude:<id> or codex:<id>')
+    transcript.add_argument('query', nargs='?', default='', help='search words whose matching message to open at')
+    transcript.add_argument('--message', type=int, default=1, help='matching message number, newest first')
+    transcript.add_argument('--hit', type=int, help='occurrence in the message (1-based, or -1 for the last)')
+    for narrowed in (search, transcript):
+        narrowed.add_argument('--from', dest='role', choices=['user', 'agent'], help='only messages you or the agent wrote')
+        narrowed.add_argument('--after', help='only messages from this day on (YYYY-MM-DD) or this recent (e.g. 7d, 12h, 2w)')
+        narrowed.add_argument('--before', help='only messages before this day (YYYY-MM-DD) or older than this age (e.g. 30d)')
+    search.add_argument('--provider', help='only conversations with this agent, e.g. claude or codex')
     info = subs.add_parser('info', help='skills, hooks, Agent Bar health and instruction files (JSON)')
     info.add_argument('--project', help='inspect hooks for this folder (default: user scope)')
     subs.add_parser('usage', help='usage limits Claude Code and Codex recorded, with pace, run-out time and use by day (JSON)')
@@ -176,7 +187,15 @@ def main():
         sys.exit(0 if result['ok'] else 1)
     if name == 'search-history':
         from .history_search import search
-        try: result = search(args['query'], args['repo'], conversation=args['conversation'], message=args['message'], hit=args['hit'])
+        try: result = search(args['query'], args['repo'], conversation=args['conversation'], message=args['message'], hit=args['hit'],
+                             role=args['role'], provider=args['provider'], after=args['after'], before=args['before'])
+        except (OSError, ValueError, sqlite3.Error) as error: result = {'ok': False, 'error': str(error)}
+        print(json.dumps(result, ensure_ascii=False))
+        sys.exit(0 if result['ok'] else 1)
+    if name == 'transcript':
+        from .export import transcript
+        try: result = transcript(args['key'], args['query'], args['message'], args['hit'], role=args['role'],
+                                 after=args['after'], before=args['before'])
         except (OSError, ValueError, sqlite3.Error) as error: result = {'ok': False, 'error': str(error)}
         print(json.dumps(result, ensure_ascii=False))
         sys.exit(0 if result['ok'] else 1)

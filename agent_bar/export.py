@@ -3,16 +3,15 @@ them (no tool calls, tool results, reasoning or client-supplied context)."""
 import html
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from . import history_search
-from .providers import epoch
+from . import bridge, history_search
 from .state import ROOT
 
-TIMESTAMP = re.compile(rb'"timestamp":\s*"([^"]+)"')
 CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
 FORMATS = {'markdown': '.md', 'html': '.html'}
 NAMES = {'claude': 'Claude', 'codex': 'Codex'}
@@ -46,9 +45,7 @@ def read(key, home):
                 if folder is None and (match := CWD.search(line)): folder = json.loads(f'"{match[1].decode()}"')
                 try: message = history_search.dialogue(line, provider)
                 except ValueError: continue
-                if message:
-                    stamp = TIMESTAMP.search(line)
-                    messages.append((*message, epoch(stamp[1].decode()) if stamp else None))
+                if message: messages.append((*message, history_search.stamp(line)))
     return messages, folder
 
 
@@ -62,13 +59,17 @@ def when(at):
     return datetime.fromtimestamp(at).strftime('%Y-%m-%d %H:%M') if at else ''
 
 
-def markdown(title, key, folder, messages):
+def markdown(title, key, folder, messages, starts=None):
+    """The conversation as Markdown; `starts`, when given, receives each message's first text line (1-based)."""
     agent = NAMES[key.split(':')[0]]
     where = f' in `{folder}`' if folder else ''
     lines = [f'# {title}', '', f'{agent} conversation `{key}`{where}.',
              f'Exported {when(datetime.now().timestamp())} by Agent Bar: your messages and the agent\'s replies, without tool calls.', '']
+    line = len(lines) + 1
     for role, text, at in messages:
         lines += [f'## {"You" if role == "user" else agent}' + (f' · {when(at)}' if at else ''), '', text, '']
+        if starts is not None: starts.append(line + 2)
+        line += 4 + text.count('\n')
     return '\n'.join(lines)
 
 
@@ -134,3 +135,46 @@ def export(key, fmt='markdown', output=None, home=None, root=ROOT):
     render = markdown if fmt == 'markdown' else page
     target.write_text(render(title, key, folder, messages))
     return {'ok': True, 'path': str(target), 'messages': len(messages)}
+
+
+def transcript(key, query='', message=1, hit=None, *, role=None, after=None, before=None, home=None, root=ROOT):
+    """Write the conversation as Markdown to Agent Bar's transcripts folder (replacing the copy from last time) and open
+    it in VS Code: at occurrence `hit` of the search `query` in its `message`th matching message (newest first, as
+    search-history counts them), or at the top. Returns the path, line and column."""
+    home, root = Path(home or Path.home()), Path(root)
+    messages, folder = read(key, home)
+    if not messages: raise ValueError('This conversation has no messages to show')
+    title = title_of(key, root) or (messages[0][1].splitlines()[0][:80] if messages[0][0] == 'user' else key)
+    starts = []
+    text = markdown(title, key, folder, messages, starts)
+    line = column = 1
+    if query:
+        position, body, offset = history_search.located(key, query, message, hit, root / 'history-search.sqlite',
+                                                        role=role, after=after, before=before)
+        # The index and the transcript hold the same messages in the same order, unless the transcript changed since
+        # its last scan.
+        index = position - 1 if position <= len(messages) and messages[position - 1][1] == body else next(
+            (i for i, (_, text_, _) in enumerate(messages) if text_ == body), None)
+        if index is None: raise ValueError('That message is no longer in the transcript; refresh History with ⟳')
+        before_hit = body[:offset]
+        line = starts[index] + before_hit.count('\n')
+        column = offset - before_hit.rfind('\n')
+    target = root / 'transcripts' / f'{key.replace(":", "-")}.md'
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    target.write_text(text)
+    show(target, line, column, folder, root)
+    return {'ok': True, 'path': str(target), 'line': line, 'column': column, 'messages': len(messages)}
+
+
+def show(path, line, column, folder, root=ROOT):
+    """Open `path` at a line and column: in the VS Code window on the conversation's folder when one is open, else in
+    VS Code's last window; without VS Code, in the desktop's default application."""
+    code = shutil.which('code')
+    if code:
+        command = [code, *([folder] if folder and bridge.folder_windows(folder, root) else []), '--goto', f'{path}:{line}:{column}']
+    elif opener := shutil.which('xdg-open'):
+        command = [opener, str(path)]
+    else:
+        raise ValueError(f'Neither VS Code (code) nor xdg-open is on PATH to open {path}')
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
