@@ -30,8 +30,10 @@ asynchronously. Commands that act on live chats talk to the service over a Unix 
 directly. A chat’s provider, turn state and
 reasons for review are separate fields, as is the state of its project’s queues.
 
-- **VS Code:** each window's bridge publishes its folders, open tabs, provider versions and a heartbeat. Codex's
-  per-window view-activity log establishes open sidebar conversations, and its custom-editor URIs identify editor
+- **VS Code:** each window's bridge publishes its folders, open tabs, provider versions and a heartbeat. After
+  20 seconds without a heartbeat, the collector stops using the reported tabs. The window stays in the window
+  menu while its extension-host process is still alive. The collector checks the process start time for PID reuse.
+  Codex's per-window view-activity log establishes open sidebar conversations, and its custom-editor URIs identify editor
   ones. The collector saves those IDs per live bridge and reads the final events from a rotated log.
   If the original view event has rotated away, a turn submitted from that window can recover its conversation ID.
   For a recovered ID, or when several Codex IDs have no matching tab in one window, the bridge opens the requested ID in a Codex

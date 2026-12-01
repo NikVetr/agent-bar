@@ -474,6 +474,35 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(tracker.ledger.queue_counts(), {'code': {'done': 0, 'total': 1}})
             with self.assertRaises(ValueError): asyncio.run(tracker.dispatch({'op': 'clear-queues', 'project': 'other'}))
 
+    def test_window_survives_a_late_heartbeat_only_while_the_original_host_lives(self):
+        from agent_bar import service
+        with tempfile.TemporaryDirectory() as root:
+            tracker = service.Tracker(root)
+            path = tracker.root / 'windows/w.json'
+            window = {'id': 'w', 'pid': 123, 'workspace': 'site', 'roots': [], 'focused': True,
+                      'tabs': [{'label': 'last editor'}], 'updated': time.time() - 30}
+            path.write_text(json.dumps(window))
+            ticks = os.sysconf('SC_CLK_TCK')
+            with unittest.mock.patch.object(service, 'process') as host, \
+                    unittest.mock.patch.object(time, 'clock_gettime', return_value=100), \
+                    unittest.mock.patch.object(tracker.providers, 'discover', return_value=([], [])) as discover, \
+                    unittest.mock.patch.object(tracker.providers, 'external', return_value=([], [], [])):
+                host.return_value = {'start': str(10 * ticks)}
+                tracker.collect()
+                self.assertEqual(tracker.windows['w']['tabs'], [])
+                self.assertFalse(tracker.windows['w']['focused'])
+                self.assertIn('site: VS Code bridge is stale', tracker.warnings)
+                discover.assert_not_called()
+                for other in [None, {'start': str(90 * ticks)}]:
+                    host.return_value = other
+                    tracker.collect()
+                    self.assertNotIn('w', tracker.windows)
+                window['updated'] = time.time()
+                path.write_text(json.dumps(window))
+                tracker.collect()
+                discover.assert_called_once_with(window)
+                self.assertEqual(tracker.windows['w'], window)
+
     def test_tracker_runs_without_or_with_the_scheduler_turned_off(self):
         from agent_bar import service
         from agent_bar.providers import Providers

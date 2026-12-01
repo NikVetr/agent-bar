@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import checklists, costs, messages, queue_workflows, tickets, usage
 from .git import Repositories
-from .providers import Providers, queue_snapshot
+from .providers import Providers, process, queue_snapshot
 from .state import ROOT, Ledger, atomic_json, project_names
 
 PROVIDERS = ['claude', 'codex', 'copilot', 'antigravity']
@@ -30,7 +30,7 @@ USAGE_EVERY = 60  # Seconds between reads of the usage limits Claude Code and Co
 CHECKLIST_EVERY = 30  # Seconds between scans of the open projects' task checklists.
 TICKET_EVERY = 30  # Seconds a ticket listing stands while nothing it reads changes; its waits on times pass meanwhile.
 PRUNE_EVERY = 3600  # Seconds between clean-ups of what closed chats, windows and old queues left behind.
-STALE_WINDOW = 86400  # A VS Code bridge silent this long has gone with its window.
+STALE_WINDOW = 86400  # How long to keep abandoned bridge files.
 SETTINGS = Path.home() / '.config/agent-bar/settings.json'  # Written by the panel.
 # Replaced atomically by the ROTA monitor on each of its refreshes.
 QUEUES = Path(os.environ.get('ROTA_QUEUE_SNAPSHOT')
@@ -118,9 +118,17 @@ class Tracker:
         for path in (self.root / 'windows').glob('*.json'):
             try:
                 window = json.loads(path.read_text())
-                if now - window['updated'] > 20:
-                    # A dead bridge cannot establish that its old tabs are open.
-                    if now - window['updated'] < 3600:
+                report_age = now - window['updated']
+                if report_age > 20:
+                    # A blocked extension host can miss heartbeats while its window is still open.
+                    # A process that started after this report has merely reused the host's PID.
+                    host = process(window.get('pid'), self.providers.proc)
+                    if host:
+                        uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+                        host_age = uptime - int(host['start']) / os.sysconf('SC_CLK_TCK')
+                        if host_age >= report_age:
+                            windows[window['id']] = {**window, 'tabs': [], 'focused': False}
+                    if window['id'] in windows or report_age < 3600:
                         warnings.append(f'{window["workspace"]}: VS Code bridge is stale')
                     continue
                 windows[window['id']] = window
@@ -244,6 +252,7 @@ class Tracker:
         self.pruned_at = now
         self.ledger.prune(now, self.listed, {row['key'] for row in self.rows})
         for path in [*(self.root / 'windows').glob('*.json'), *(self.root / 'windows').glob('*.next')]:
+            if path.suffix == '.json' and path.stem in self.windows: continue
             with contextlib.suppress(OSError):
                 if now - path.stat().st_mtime > STALE_WINDOW: path.unlink()
         for key in list(self.providers.views):
