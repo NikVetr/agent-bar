@@ -1,7 +1,6 @@
-<p align="center"><img src="docs/images/header.webp" alt="Agent Bar: AI coding agents trading notes at a bar" width="820"><br>
-<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="132" alt="Try the interactive Agent Bar demo with Monte"></a></p>
+<p align="center"><img src="docs/images/header.webp" alt="Agent Bar: AI coding agents trading notes at a bar" width="820"></p>
 
-# Agent Bar
+# Agent Bar<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="117" alt="Try the interactive Agent Bar demo with Monte"></a>
 
 Agent Bar shows what your AI coding agents (Claude Code, Codex, GitHub Copilot CLI, and Antigravity) are doing, in
 the GNOME top bar (a macOS menu bar version is planned).
