@@ -351,6 +351,13 @@ function queueDetail(queue) {
     return [`${queue.done} / ${queue.total} jobs · ${queue.pct.toFixed(1)}%`, queueStatus(queue)].filter(Boolean).join(' · ');
 }
 
+// ROTA reports worker counts by host before the priority and status flags.
+/** @param {{state: string, workers?: string}} queue */
+function activeQueueWorkers(queue) {
+    if (TERMINAL.has(queue.state)) return 0;
+    return (queue.workers || '').split(' ')[0].split('-').reduce((n, v) => n + (Number(v) || 0), 0);
+}
+
 // What a queue's progress line says after its bar: failures, then how it is going or how it ended. As Pango markup
 // (markup), its worker count is bold.
 function queueStatus(queue, markup = false) {
@@ -366,7 +373,7 @@ function queueStatus(queue, markup = false) {
         parts.push(ended ? `finished ${age(ended)}` : 'finished');
         if (known) parts.push(`took ${duration(queue.elapsed)}`);
     } else {
-        const workers = ((queue.workers || '').split(' ')[0] || '').split('-').reduce((n, v) => n + (Number(v) || 0), 0);
+        const workers = activeQueueWorkers(queue);
         if (workers) parts.push(`${workers} worker${workers === 1 ? '' : 's'}`);
         if (workers && markup) parts[parts.length - 1] = `<b>${parts[parts.length - 1]}</b>`;
         if (known) parts.push(`${queue.state === 'PENDING' ? 'queued' : 'running'} ${duration(queue.elapsed)}`);
@@ -4611,12 +4618,16 @@ class Tracker {
         const described = this._controls;
         // Queues the scheduler can still change, by their id in the queue snapshot.
         const controlled = new Map((described?.queues || []).filter(queue => queue.controls?.length).map(queue => [queue.snapshot_id, queue]));
+        const workersByProject = new Map();
+        for (const queue of snapshot.queues)
+            workersByProject.set(queue.project, (workersByProject.get(queue.project) || 0) + activeQueueWorkers(queue));
         if (this._controlsError) this._section.addMenuItem(this._item(this._controlsError, 'tracker-warning'));
         else if (described && !described.coordinator?.reachable)
             this._section.addMenuItem(this._item(`Scheduler controls unavailable: ${described.coordinator?.error || 'its coordinator is unreachable'}`,
                 'tracker-warning'));
         for (const [project, items] of groups) {
             const count = snapshot.queue_counts[project] || {done: 0, total: 0};
+            const workers = workersByProject.get(project);
             // Other filters can list queues that finished before the project's last turn.
             const earlier = items.filter(queue => !queue.counted).length;
             const window = projectWindow(snapshot.windows, project);
@@ -4628,8 +4639,8 @@ class Tracker {
                 controls.add_child(clear);
             }
             if (window) controls.add_child(this._windowControls(window.id, snapshot));
-            const body = this._projectSection(`queue:${project}`, project, 'since last turn',
-                `${count.done} / ${count.total} finished${earlier ? ` · ${earlier} earlier` : ''}`, !!count.done,
+            const body = this._projectSection(`queue:${project}`, project, `${workers} ${workers === 1 ? 'worker' : 'workers'}`,
+                `since last turn ${count.done} / ${count.total} finished${earlier ? ` · ${earlier} earlier` : ''}`, !!count.done,
                 controls.get_n_children() ? controls : null);
             for (const queue of items) {
                 const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});

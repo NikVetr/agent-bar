@@ -89,8 +89,9 @@ Downloads and opens the file.
 
 ### Queues
 
-The Queues tab shows each project’s ROTA queues with their progress, ETA and failed jobs. A finished queue counts until a chat in
-that project starts a turn or you press **Clear** beside the project. Choose **Adjust** beside a queue, host or pool
+The Queues tab shows each project’s ROTA queues with their progress, ETA, and failed jobs. The project header counts
+active workers across all its queues, including queues hidden by a search or filter. A finished queue counts until
+a chat in that project starts a turn or you press **Clear** beside the project. Choose **Adjust** beside a queue, host, or pool
 to see which [scheduler settings](#the-rota-job-scheduler-optional) you can change.
 
 - **Rows.** Under a queue's name, its progress bar is followed by its jobs done of its total and that share, then
