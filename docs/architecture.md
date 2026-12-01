@@ -4,6 +4,11 @@ The service turns evidence from hooks, open windows and session files into a sna
 The Python service and CLI, provider hooks, VS Code bridge and panel share owner-only state in
 `~/.local/state/agent-bar`. Process discovery depends on Linux, and native window lookup depends on X11.
 
+The macOS prototype reads the same snapshot into an AppKit status menu. Each VS Code bridge advertises its
+window-specific link. When someone clicks a chat, the service opens that link and waits for the selected window
+to report the click and confirm focus. It then asks the bridge to select the chat and acknowledges reviews through
+the time shown in the menu.
+
 ```mermaid
 flowchart LR
     V[VS Code bridge, one per window] --> S[agent-bar service]

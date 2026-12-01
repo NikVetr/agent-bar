@@ -6,9 +6,11 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import checklists, costs, messages, queue_workflows, tickets, usage
 from .git import Repositories
@@ -370,7 +372,7 @@ class Tracker:
             self.warnings.append(f'Agent messages unreadable: {error}')
             return None
 
-    async def navigate(self, key, window_id, input=False):
+    async def navigate(self, key, window_id, input=False, require_focus=False):
         """Select a conversation in its window; with `input`, also put the cursor in a Claude chat's input box when
         that can be done surely, saying so as `input`."""
         if window_id in self.navigation: raise ValueError('This window is already navigating')
@@ -383,13 +385,41 @@ class Tracker:
         row = matches[0]
         if row['target']['kind'] == 'codex-editor' and not (window or {}).get('codexEditor'):
             raise ValueError('To open this Codex conversation by ID, run Developer: Reload Window in its VS Code window')
-        result = await self.bridge(window_id, {'type': 'navigate', 'target': row['target'], 'input': input})
+        result = await self.bridge(window_id, {'type': 'navigate', 'target': row['target'], 'input': input,
+                                               'requireFocus': require_focus})
+        if require_focus and not result.get('focused'): raise ValueError('The chat lost focus during navigation')
         # Recheck the live source before acknowledging a sidebar.
         if row['target']['kind'] == 'codex-sidebar':
             current, _ = self.providers.discover(self.windows[window_id])
             if not any(r['key'] == key and r['target'] == row['target'] for r in current):
                 raise ValueError('The sidebar conversation changed during navigation')
         return {'ok': True, 'input': bool(result.get('input'))}
+
+    async def focus_mac(self, key, window_id):
+        window = self.windows.get(window_id) or {}
+        uri = window.get('focusUri') or ''
+        link = urlsplit(uri)
+        if (sys.platform != 'darwin' or link.scheme not in ('vscode', 'vscode-insiders')
+                or link.netloc.lower() != 'agent-bar.agent-bar-bridge' or link.path != '/focus'
+                or time.time() - window.get('updated', 0) > 15):
+            raise ValueError('A live Mac VS Code window with the current Agent Bar bridge is required')
+        if not any(r['window'] == window_id and r['key'] == key and (r['target'] or {}).get('kind') in messages.VSCODE
+                   for r in self.rows):
+            raise ValueError('The chat is no longer open in this window')
+        request = str(uuid.uuid4())
+        # Keep VS Code's own routing query intact. Only the bridge that handled this click can confirm it.
+        open_uri = link._replace(query='&'.join(filter(None, (link.query, f'request={request}')))).geturl()
+        opener = await asyncio.create_subprocess_exec('/usr/bin/open', open_uri)
+        if await opener.wait(): raise ValueError('macOS could not open the VS Code window link')
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try: report = json.loads((self.root / 'windows' / f'{window_id}.json').read_text())
+            except FileNotFoundError: break
+            if report.get('focusRequest') == request and report.get('focused') and time.time() - report['updated'] < 15:
+                await self.navigate(key, window_id, require_focus=True)
+                return
+            await asyncio.sleep(.15)
+        raise ValueError('VS Code did not focus this window. If it asks to open the link, allow it and retry.')
 
     async def go_on(self, key, automatic=False):
         """Have an open VS Code chat a usage limit stopped go on: a Codex chat gets CONTINUE queued, which its
@@ -520,10 +550,11 @@ class Tracker:
         if op == 'navigate': return await self.navigate(command['key'], command['window'], command.get('input', False))
         if op == 'continue': return await self.go_on(command['key'])
         if op == 'show-scm': return await self.show_scm(command['window'])
-        if op == 'ack':
+        if op in ('ack', 'focus'):
             if command['key'] not in self.ledger.data['conversations']:
                 raise ValueError('Unknown conversation')
             cutoff = min(float(command['cutoff']), time.time())
+            if op == 'focus': await self.focus_mac(command['key'], command['window'])
             self.ledger.acknowledge(command['key'], cutoff)
         elif op == 'save-return':
             if command['window'] not in self.windows: raise ValueError('Unknown window')

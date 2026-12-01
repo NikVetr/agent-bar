@@ -3,7 +3,7 @@
 # Agent Bar<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="117" alt="Try the interactive Agent Bar demo with Monte"></a>
 
 Agent Bar shows what your AI coding agents (Claude Code, Codex, GitHub Copilot CLI, and Antigravity) are doing, in
-the GNOME top bar (a macOS menu bar version is planned).
+the GNOME top bar. A [macOS prototype](macos/README.md) follows chats in VS Code.
 
 If you have a Claude chat open in one VS Code window and Codex working in another, which one just finished?
 The top bar tells you. Click the project’s button to go straight to the chat, even if several chats share that
@@ -91,7 +91,7 @@ flowchart TD
     need -->|"#nbsp;#nbsp;Search#nbsp;old#nbsp;chats#nbsp;#nbsp;"| search["<b>History tools</b><br/>cass, Agent Sessions,<br/>Agent Bar's History tab"]
     need -->|"#nbsp;#nbsp;Every#nbsp;chat's#nbsp;status,#nbsp;one#nbsp;click#nbsp;away#nbsp;#nbsp;"| desk{"Which<br/>desktop?"}
     desk -->|"#nbsp;#nbsp;Linux#nbsp;(GNOME)#nbsp;#nbsp;"| ab(["<b>Agent Bar</b>"])
-    desk -->|"#nbsp;#nbsp;macOS#nbsp;#nbsp;"| mac["<b>Notch apps</b><br/>Open Island, Vibe Island<br/>(Agent Bar planned)"]
+    desk -->|"#nbsp;#nbsp;macOS#nbsp;#nbsp;"| mac["<b>Notch apps</b><br/>Open Island, Vibe Island<br/>(Agent Bar prototype)"]
     classDef ours fill:#1f6feb,stroke:#1f6feb,color:#ffffff
     class ab ours
 ```
@@ -104,7 +104,7 @@ flowchart TD
 | --- | --- | --- |
 | Linux, GNOME Shell 42 (Ubuntu 22.04), X11 | the top bar | available |
 | Linux, GNOME Shell 43 and later | the top bar | planned |
-| macOS | the menu bar | planned |
+| macOS | the menu bar | [VS Code prototype](macos/README.md) |
 | Windows | the system tray | planned |
 
 ## Install

@@ -14,6 +14,9 @@ async function activate(context) {
     for (const dir of ['windows', 'requests', 'responses', 'resume'])
         await fs.mkdir(path.join(root, dir), {recursive: true, mode: 0o700});
     const id = crypto.randomUUID();
+    // VS Code adds its native window ID to this URL, including for untitled workspaces.
+    // Opening it only raises the window. Chat selection still uses the owner-only request file.
+    let focusUri, focusRequest;
     const file = path.join(root, 'windows', `${id}.json`);
     const requestFile = path.join(root, 'requests', `${id}.json`);
     let busy = false, resuming = false, publishing = false, nativeId = null, disposed = false;
@@ -37,14 +40,14 @@ async function activate(context) {
                 roots: (vscode.workspace.workspaceFolders || []).map(x => x.uri.fsPath),
                 storage: context.storageUri?.fsPath || null,
                 log: context.logUri.fsPath, focused: vscode.window.state.focused,
-                nativeId, tabs: tabs(), resume: true, start: true, scm: true, codexEditor: true,
+                nativeId, focusUri, focusRequest, tabs: tabs(), resume: true, start: true, scm: true, codexEditor: true,
                 providers: Object.fromEntries(['openai.chatgpt', 'Anthropic.claude-code']
                     .map(key => [key, vscode.extensions.getExtension(key)?.packageJSON.version || null])),
             });
         } finally { publishing = false; }
     }
     function captureNativeWindow() {
-        if (!vscode.window.state.focused) return;
+        if (process.platform !== 'linux' || !vscode.window.state.focused) return;
         execFile('/usr/bin/xprop', ['-root', '_NET_ACTIVE_WINDOW'], {timeout: 1000}, (err, text) => {
             if (err || !vscode.window.state.focused) return;
             const xid = text.match(/0x[0-9a-f]+/i)?.[0];
@@ -133,7 +136,11 @@ async function activate(context) {
             let result;
             try {
                 if (action.expires < Date.now() / 1000) throw new Error('Navigation expired');
-                if (action.type === 'navigate') result = {ok: true, ...await navigate(action)};
+                if (action.type === 'navigate') {
+                    if (action.requireFocus && !vscode.window.state.focused)
+                        throw new Error('VS Code did not focus this window.');
+                    result = {ok: true, ...await navigate(action), focused: vscode.window.state.focused};
+                }
                 else if (action.type === 'scm') await vscode.commands.executeCommand('workbench.view.scm');
                 else throw new Error('Unsupported action');
                 result ??= {ok: true};
@@ -183,6 +190,18 @@ async function activate(context) {
             }
         } catch (error) { report(error); }
         finally { resuming = false; }
+    }
+    if (process.platform === 'darwin') {
+        context.subscriptions.push(vscode.window.registerUriHandler({async handleUri(uri) {
+            if (uri.path !== '/focus') return;
+            const request = new URLSearchParams(uri.query).get('request');
+            if (!request || !/^[a-f0-9-]{36}$/.test(request)) return;
+            focusRequest = request;
+            await publish();
+        }}));
+        focusUri = (await vscode.env.asExternalUri(vscode.Uri.from({
+            scheme: vscode.env.uriScheme, authority: context.extension.id, path: '/focus',
+        }))).toString();
     }
     const heartbeat = setInterval(() => publish().catch(report), 4000);
     const requests = setInterval(poll, 300);

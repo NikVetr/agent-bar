@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -478,6 +479,7 @@ class Providers:
         """Terminal and desktop-app conversations, and the stand-in windows that show them. A session
         in VS Code's own terminal belongs to the VS Code window whose folder holds it; any other gets
         a window naming the processes that may own its native window."""
+        if sys.platform == 'darwin': return [], [], []  # The Mac menu bar currently follows VS Code bridges.
         if now - self.external_at < EXTERNAL_EVERY: return self.external_found
         self.external_at = now
         sessions, warnings = self.claude_terminals() + self.copilot_terminals(), []

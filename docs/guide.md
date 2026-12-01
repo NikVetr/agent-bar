@@ -1,8 +1,7 @@
 # User guide
 
-Agent Bar runs in the GNOME Shell 42 top bar on Linux; a macOS menu bar version is planned (see
-[Platforms](../README.md#platforms)). For setup, see [Install](../README.md#install). For implementation details,
-see [Architecture](architecture.md).
+This guide covers the GNOME top bar. See the [Linux install instructions](../README.md#install), the
+[macOS prototype](../macos/README.md), or the [architecture](architecture.md).
 
 - [The top bar](#the-top-bar)
 - [The dropdown](#the-dropdown): [Chats](#chats), [Queues](#queues), [Cluster](#cluster), [Git](#git), [Messages](#messages),
