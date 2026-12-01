@@ -1,6 +1,5 @@
-<p align="center"><img src="docs/images/header.webp" alt="Agent Bar: AI coding agents trading notes at a bar" width="820"></p>
-
-<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="132" alt="Try the interactive Agent Bar demo with Monte"></a>
+<p align="center"><img src="docs/images/header.webp" alt="Agent Bar: AI coding agents trading notes at a bar" width="820"><br>
+<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="132" alt="Try the interactive Agent Bar demo with Monte"></a></p>
 
 # Agent Bar
 
