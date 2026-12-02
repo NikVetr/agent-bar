@@ -34,10 +34,13 @@ async function activate(context) {
         if (publishing || disposed) return;
         publishing = true;
         try {
+            const folders = vscode.workspace.workspaceFolders || [];
+            const resource = vscode.workspace.workspaceFile ?? (folders.length === 1 ? folders[0].uri : undefined);
             await atomic(file, {
                 schema: 1, id, pid: process.pid, updated: Date.now() / 1000,
                 workspace: vscode.workspace.name || 'Empty window',
-                roots: (vscode.workspace.workspaceFolders || []).map(x => x.uri.fsPath),
+                roots: folders.map(x => x.uri.fsPath),
+                macWorkspace: process.platform === 'darwin' && resource?.scheme === 'file' ? resource.fsPath : undefined,
                 storage: context.storageUri?.fsPath || null,
                 log: context.logUri.fsPath, focused: vscode.window.state.focused,
                 nativeId, focusUri, focusRequest, tabs: tabs(), resume: true, start: true, scm: true, codexEditor: true,

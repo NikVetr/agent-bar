@@ -406,16 +406,25 @@ class Tracker:
         if not any(r['window'] == window_id and r['key'] == key and (r['target'] or {}).get('kind') in messages.VSCODE
                    for r in self.rows):
             raise ValueError('The chat is no longer open in this window')
-        request = str(uuid.uuid4())
-        # Keep VS Code's own routing query intact. Only the bridge that handled this click can confirm it.
-        open_uri = link._replace(query='&'.join(filter(None, (link.query, f'request={request}')))).geturl()
-        opener = await asyncio.create_subprocess_exec('/usr/bin/open', open_uri)
-        if await opener.wait(): raise ValueError('macOS could not open the VS Code window link')
+        resource = window.get('macWorkspace')
+        request = None
+        began = time.time()
+        if (resource and os.path.isabs(resource) and os.path.exists(resource)
+                and sum(w.get('macWorkspace') == resource for w in self.windows.values()) == 1):
+            bundle = 'com.microsoft.VSCode' if link.scheme == 'vscode' else 'com.microsoft.VSCodeInsiders'
+            args = ['-b', bundle, resource]
+        else:
+            request = str(uuid.uuid4())
+            # Keep VS Code's routing query intact for workspaces that a local path cannot identify.
+            args = [link._replace(query='&'.join(filter(None, (link.query, f'request={request}')))).geturl()]
+        opener = await asyncio.create_subprocess_exec('/usr/bin/open', *args)
+        if await opener.wait(): raise ValueError('macOS could not open the VS Code window')
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try: report = json.loads((self.root / 'windows' / f'{window_id}.json').read_text())
             except FileNotFoundError: break
-            if report.get('focusRequest') == request and report.get('focused') and time.time() - report['updated'] < 15:
+            confirmed = report.get('focusRequest') == request if request else report['updated'] >= began
+            if confirmed and report.get('focused') and time.time() - report['updated'] < 15:
                 await self.navigate(key, window_id, require_focus=True)
                 return
             await asyncio.sleep(.15)

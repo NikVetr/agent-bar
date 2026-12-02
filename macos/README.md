@@ -1,6 +1,6 @@
 # Agent Bar on macOS
 
-The main menu-bar icon lists open Claude Code and Codex conversations in VS Code. A smaller provider icon appears when a chat needs review. Hover to see the project and title, or click to open that provider’s oldest outstanding review. macOS may ask you to allow VS Code to open the Agent Bar link on first use.
+The main menu-bar icon lists open Claude Code and Codex conversations in VS Code. A smaller provider icon appears when a chat needs review. Hover to see the project and title, or click to open that provider’s oldest outstanding review. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
 
 ## Run from a checkout
 
