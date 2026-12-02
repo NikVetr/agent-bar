@@ -3,14 +3,13 @@ import Darwin
 import WebKit
 
 /// The popover loads only bundled assets. User content reaches WebKit as JSON, never as JavaScript source.
-final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, NSPopoverDelegate {
+final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     private let popover = NSPopover()
     let web: WKWebView
     private let assets: URL
     private weak var bar: MenuBar?
     private var tab = "Chats"
     private var loaded = false
-    private weak var presentedRow: DesktopRow?
 
     init(bar: MenuBar) {
         self.bar = bar
@@ -28,14 +27,11 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         popover.contentViewController = view
         popover.behavior = .transient
         popover.animates = false
-        popover.delegate = self
         web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets)
     }
 
     func show(_ tab: String, from button: NSView, edge: BarPosition) {
         if popover.isShown { popover.close() }
-        presentedRow = button.window as? DesktopRow
-        presentedRow?.presentControls(true)
         self.tab = tab
         let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
         popover.contentSize = NSSize(width: min(690, size.width-40), height: min(620, size.height-60))
@@ -43,11 +39,6 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
         if loaded { selectTab() }
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        presentedRow?.presentControls(false)
-        presentedRow = nil
     }
 
     func refreshIfOpen() {

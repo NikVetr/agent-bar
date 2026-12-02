@@ -4,7 +4,7 @@ Open **Agent Bar.app** and click **AB**. The dropdown has Chats, Git, Messages, 
 
 **AB → Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Selecting an edge moves Settings there and shows the controls immediately. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows and use the current desktop picture for their background. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. Command-drag **AB** closer to the clock to keep the dropdown within reach.
 
-To make room for a desktop row or sidebar when switching between windows, use **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. Agent Bar fits an ordinary window when it comes forward or maximizes. You can still move it by hand. If a window covers the strip, click the small colored handle at that edge to reveal the controls. **AB** in the native menu bar also opens them.
+The bar stays above regular windows, including maximized windows, and disappears in native full screen. To keep window controls clear of the bar, enable fitting under **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. Agent Bar then moves or resizes a front window that overlaps the bar, including after you finish dragging it.
 
 Under **Settings → Review buttons**, choose which events get a shortcut. A quota stop counts as a usage limit. When finished queues are the only selected reason, the shortcut has an outline and a queue count. Right-click a project shortcut to mark its chat reviewed.
 

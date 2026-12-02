@@ -1,6 +1,6 @@
 import AppKit
 
-/// A normal-level panel so the front document owns every pixel of its title bar.
+/// An edge of the ordinary desktop, shared across its Spaces.
 final class DesktopRow: NSPanel {
     struct Control: Equatable {
         let id, title, help: String
@@ -11,25 +11,15 @@ final class DesktopRow: NSPanel {
 
     let stack = NSStackView()
     private let spacer = NSView()
-    private var handle: NSPanel?
-    private var canReveal = false
     let placement = WindowPlacement()
     private let backdrop = RowBackground()
-    private(set) var covered = true
     private let activity = NSTextField(labelWithString: "")
     private var reviews: [Control] = []
     private var counters: [Control] = []
     private var icons: [String: NSImage] = [:]
     private var lastLength: CGFloat = -1
     var selected: ((String, NSButton, Bool) -> Void)?
-    private(set) var presenting = false
     private(set) lazy var menuButton = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
-    func presentControls(_ visible: Bool) {
-        presenting = visible
-        level = visible ? .floating : .normal
-        if visible { orderFrontRegardless() }
-        placeOnDesktop()
-    }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -40,8 +30,8 @@ final class DesktopRow: NSPanel {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
-        level = .normal
-        isFloatingPanel = false
+        // Keep app palettes below the bar and system menus and the Dock above it.
+        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         hasShadow = false
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenNone, .ignoresCycle]
@@ -65,45 +55,8 @@ final class DesktopRow: NSPanel {
         setAccessibilityLabel("Agent Bar controls")
     }
 
-    /// Only the small handle floats over an obstructing document while the dropdown is closed.
-    private func updateHandle() {
-        guard covered, canReveal, !presenting, isVisible else { handle?.orderOut(nil); return }
-        if handle == nil {
-            let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.level = .floating
-            panel.hidesOnDeactivate = false
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = false
-            panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenNone,.ignoresCycle]
-            let grip = NSButton(title: "", target: self, action: #selector(reveal))
-            grip.isBordered = false
-            grip.wantsLayer = true
-            grip.layer?.cornerRadius = 3
-            grip.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-            grip.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
-            grip.layer?.borderWidth = 1
-            grip.toolTip = "Show Agent Bar"
-            grip.setAccessibilityLabel("Show Agent Bar")
-            panel.contentView = grip
-            handle = panel
-        }
-        var rect = NSRect(x: frame.midX-22, y: frame.maxY-6, width: 44, height: 6)
-        switch edge {
-        case .bottom: rect.origin.y = frame.minY
-        case .left, .right:
-            rect = NSRect(x: edge == .left ? frame.minX : frame.maxX-6, y: frame.midY-22, width: 6, height: 44)
-        default: break
-        }
-        if handle?.frame != rect { handle?.setFrame(rect, display: true) }
-        if handle?.isVisible != true { handle?.orderFrontRegardless() }
-    }
-
-    @objc private func reveal() { selected?("menu", menuButton, false) }
-
     func retire() {
         placement.reset()
-        handle?.orderOut(nil)
         orderOut(nil)
     }
 
@@ -174,62 +127,33 @@ final class DesktopRow: NSPanel {
     }
 
     func placeOnDesktop() {
-        canReveal = false
-        defer { updateHandle() }
-        covered = true
-        guard let primary = NSScreen.screens.first else { orderOut(nil); return }
+        guard let primary = NSScreen.screens.first else { retire(); return }
         let desktop = primary.visibleFrame
         let rect = edge.bar(in: desktop)
         if frame != rect { setFrame(rect, display: true) }
         backdrop.update(screen: primary)
         if lastLength != (edge.vertical ? rect.height : rect.width) { layoutControls() }
 
-        // WindowServer returns windows front to back, with Quartz coordinates measured
-        // from the primary display's upper left. Only inspect public geometry and IDs.
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { orderOut(nil); return }
+        if !isVisible { orderFrontRegardless() }
+        // AppKit keeps the bar on ordinary Spaces when another app enters native full screen.
+        guard isOnActiveSpace, placement.enabled, AXIsProcessTrusted() else { placement.reset(); return }
         let screen = CGRect(origin: .zero, size: primary.frame.size)
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        var document: Int?
-        var rowFirst = false
-        for w in windows where w[kCGWindowLayer as String] as? Int == 0 {
-            guard let number = w[kCGWindowNumber as String] as? Int else { continue }
-            if number == windowNumber {
-                if document != nil { return } // Already immediately below the front document.
-                rowFirst = true
-                continue
-            }
-            guard w[kCGWindowOwnerPID as String] as? Int32 != ownPID,
-                  let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+        for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
+            guard let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
+                  let id = window[kCGWindowNumber as String] as? Int,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
-                  !screen.intersection(frame).isEmpty, frame.width > 1, frame.height > 1 else { continue }
-            if document != nil { break }
-            let space = edge.remaining(desktop)
-            let area = CGRect(x: space.minX, y: primary.frame.maxY - space.maxY, width: space.width, height: space.height)
-            let band = CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
-            covered = !frame.intersection(band).isEmpty
-            if frame.contains(screen) {
-                placement.reset()
-                if isVisible { orderOut(nil) }
-                return
+                  frame.width > 1, frame.height > 1, !screen.intersection(frame).isEmpty else { continue }
+            guard screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { break }
+            func quartz(_ r: CGRect) -> CGRect {
+                CGRect(x: r.minX, y: primary.frame.maxY-r.maxY, width: r.width, height: r.height)
             }
-            canReveal = true
-            if screen.contains(CGPoint(x: frame.midX, y: frame.midY)), let pid = w[kCGWindowOwnerPID as String] as? Int32 {
-                let workspace = CGRect(x: desktop.minX, y: primary.frame.maxY - desktop.maxY, width: desktop.width, height: desktop.height)
-                placement.observe(pid: pid, id: number, frame: frame, available: area, workspace: workspace, covered: covered)
-            } else { placement.reset() }
-            document = number
-            if rowFirst { break }
-        }
-        if document == nil { covered = false; placement.reset() }
-        if presenting {
-            if !isVisible { orderFrontRegardless() }
+            placement.observe(pid: pid, id: id, frame: frame, available: quartz(edge.remaining(desktop)),
+                              overlapsBar: !frame.intersection(quartz(rect)).isEmpty)
             return
         }
-        if let document {
-            order(.below, relativeTo: document)
-        } else if !rowFirst {
-            orderFrontRegardless()
-        }
+        placement.reset()
     }
 }

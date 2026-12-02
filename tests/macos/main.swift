@@ -1,19 +1,44 @@
 // Exercise AppKit's actual menu and button actions without opening personal chats.
 import AppKit
 
-// Keep one ordinary window in another process above the strip. WindowServer then
-// reports whether the popover and handle are actually exposed on this display.
+enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen = 2 }
+
+// Use a second application so WindowServer decides desktop and full-screen ordering.
 if CommandLine.arguments.dropFirst().first == "--cover" {
     let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
+    let previous = NSWorkspace.shared.frontmostApplication
+    app.setActivationPolicy(.regular)
     app.finishLaunching()
-    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .resizable, .miniaturizable], backing: .buffered, defer: false)
     window.title = "Agent Bar placement test"
     window.contentView = NSTextField(labelWithString: "Checking Agent Bar at each screen edge…")
     window.setFrame(NSScreen.screens.first!.visibleFrame, display: true)
+    window.collectionBehavior = [.fullScreenPrimary]
     window.orderFrontRegardless()
+    let entered = URL(fileURLWithPath: CommandLine.arguments[2])
+    NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in
+        try! Data().write(to: entered)
+    }
+    NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { _ in
+        try! FileManager.default.removeItem(at: entered)
+    }
+    FileHandle.standardInput.readabilityHandler = { reader in
+        let command = reader.availableData.first.flatMap(CoverCommand.init(rawValue:))
+        DispatchQueue.main.async {
+            if command == .enterFullScreen {
+                app.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                window.toggleFullScreen(nil)
+            } else if command == .exitFullScreen {
+                window.toggleFullScreen(nil)
+            } else {
+                previous?.activate(options: [])
+                app.terminate(nil)
+            }
+        }
+    }
     FileHandle.standardOutput.write(Data("\(window.windowNumber)\n".utf8))
-    _ = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in app.terminate(nil) }
+    _ = Timer.scheduledTimer(withTimeInterval: 90, repeats: false) { _ in app.terminate(nil) }
     app.run()
     exit(0)
 }
@@ -202,7 +227,7 @@ _ = evaluate("document.querySelector('[data-position=top]').click()")
 waitFor("document.querySelector('[data-position=top][aria-pressed=true]')?.textContent", "Top row")
 _ = evaluate("document.querySelector('[data-position=right]').click()")
 waitFor("document.querySelector('[data-position=right][aria-pressed=true]')?.textContent", "Right")
-precondition(bar.position == .right && bar.desktopRow?.presenting == true)
+precondition(bar.position == .right && panel.web.window?.isVisible == true)
 print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")
 
 // A malformed entry must not hide a healthy chat. A limit counts as its own
@@ -232,7 +257,7 @@ precondition(Set(bar.shortcuts.keys) == ["first"])
 print("Isolated snapshot errors, review preferences, queue-only buttons and acknowledgement passed")
 
 func waitForWindow(_ label: String, _ ready: () -> Bool) {
-    let end = Date().addingTimeInterval(6)
+    let end = Date().addingTimeInterval(12)
     while Date() < end {
         if ready() { return }
         RunLoop.current.run(until: Date().addingTimeInterval(0.04))
@@ -240,19 +265,25 @@ func waitForWindow(_ label: String, _ ready: () -> Bool) {
     fatalError(label)
 }
 
-func appearsAbove(_ front: Int, _ back: Int) -> Bool {
+func onScreenWindowIDs() -> [Int] {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-    let ids = windows.compactMap { $0[kCGWindowNumber as String] as? Int }
+    return windows.compactMap { $0[kCGWindowNumber as String] as? Int }
+}
+
+func appearsAbove(_ front: Int, _ back: Int) -> Bool {
+    let ids = onScreenWindowIDs()
     guard let a = ids.firstIndex(of: front), let b = ids.firstIndex(of: back) else { return false }
     return a < b
 }
 
-let cover = Process(), coverOutput = Pipe()
+let cover = Process(), coverOutput = Pipe(), commands = Pipe()
+let fullScreen = temp.appendingPathComponent("entered-full-screen")
 cover.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-cover.arguments = ["--cover"]
+cover.arguments = ["--cover", fullScreen.path]
+cover.standardInput = commands
 cover.standardOutput = coverOutput
 try cover.run()
-defer { if cover.isRunning { cover.terminate(); cover.waitUntilExit() } }
+defer { try? commands.fileHandleForWriting.close(); cover.waitUntilExit() }
 let identifier = String(decoding: coverOutput.fileHandleForReading.availableData, as: UTF8.self)
 guard let coverID = Int(identifier.trimmingCharacters(in: .whitespacesAndNewlines)) else {
     fatalError("The covering test window did not report its window number")
@@ -266,22 +297,31 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
     if edge == .menu { precondition(bar.desktopRow == nil && bar.main.isVisible); break }
     let strip = bar.desktopRow!
     waitForWindow("Settings or its \(edge) strip is obscured") {
-        strip.frame == edge.bar(in: NSScreen.screens.first!.visibleFrame) && strip.presenting && appearsAbove(strip.windowNumber, coverID)
+        strip.frame == edge.bar(in: NSScreen.screens.first!.visibleFrame) && appearsAbove(strip.windowNumber, coverID)
             && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
 
     // This navigation goes to our capture executable; it closes the real popover.
     _ = evaluate("window.webkit.messageHandlers.agentBar.postMessage(['cli','focus-window','fixture']).catch(()=>{}); 'ok'")
-    waitForWindow("Closing Settings should expose the test document") { !strip.presenting && appearsAbove(coverID, strip.windowNumber) }
-    let handle = NSApp.windows.first { window in
-        window.isVisible && (window.contentView as? NSButton)?.toolTip == "Show Agent Bar" && window.frame.intersects(strip.frame)
+    waitForWindow("The closed dropdown should leave the entire bar above the test window") {
+        panel.web.window?.isVisible != true && appearsAbove(strip.windowNumber, coverID)
     }
-    guard let handle, let button = handle.contentView as? NSButton else { fatalError("Missing \(edge) handle") }
-    precondition(appearsAbove(handle.windowNumber, coverID))
-    button.performClick(nil)
-    waitForWindow("The \(edge) handle should reopen the dropdown") {
-        strip.presenting && appearsAbove(strip.windowNumber, coverID) && !handle.isVisible
-            && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
+    if edge == .top {
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.enterFullScreen.rawValue]))
+        waitForWindow("The bar should leave the screen in native full screen") {
+            FileManager.default.fileExists(atPath: fullScreen.path) && !onScreenWindowIDs().contains(strip.windowNumber)
+        }
+        // Allow the normal refresh timer to fire while the full-screen Space is active.
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        precondition(!onScreenWindowIDs().contains(strip.windowNumber))
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.exitFullScreen.rawValue]))
+        waitForWindow("The bar should return above the document after full screen") {
+            !FileManager.default.fileExists(atPath: fullScreen.path) && appearsAbove(strip.windowNumber, coverID)
+        }
+    }
+    strip.menuButton.performClick(nil)
+    waitForWindow("The \(edge) bar should open the dropdown above the test window") {
+        appearsAbove(strip.windowNumber, coverID) && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
 }
-print("All edge handles reopened the dashboard above a covering window")
+print("All four edges stayed above ordinary windows. Native full screen hid the bar and restored it on exit.")

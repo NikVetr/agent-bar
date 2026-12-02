@@ -73,7 +73,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private var extraItems: [String: NSStatusItem] = [:]
     private var edge: BarPosition { BarPosition(rawValue: settings.string(forKey: "barPosition") ?? "") ?? (settings.bool(forKey: "showDesktopRow") ? .top : .menu) }
     var position: BarPosition { edge }
-    private var nativeVisibility: (main: Bool, items: Bool)?
+    private var nativeVisibility: Bool?
     var reason = "Waiting for Agent Bar"
     var opening = false
 
@@ -163,9 +163,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
             return
         }
-        if sender === main.button, let row = desktopRow, row.covered, row.isVisible {
-            showPanel("menu", anchor: row.menuButton)
-        } else { showPanel(sender.identifier?.rawValue ?? "menu", anchor: sender) }
+        showPanel(sender.identifier?.rawValue ?? "menu", anchor: sender)
     }
 
     private let settingsFile: URL
@@ -185,7 +183,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector,
                 "reviewEvents":Chat.reviewReasons, "quickReasons":reasons ?? Chat.defaultReasons,
                 "display":desktopRow?.screen?.localizedName ?? NSScreen.screens.first?.localizedName ?? "Main display",
-                "overlap":desktopRow?.covered ?? false, "skippedChats":snapshot?.$rows ?? 0]
+                "skippedChats":snapshot?.$rows ?? 0]
     }
 
     func saveCollectorSettings(_ update: [String:Any]) throws {
@@ -242,14 +240,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     private func updateNativeVisibility() {
-        let items = desktopRow == nil
-        let showMain = items || (desktopRow?.covered == true && desktopRow?.presenting == false)
-        if nativeVisibility?.main != showMain { main.isVisible = showMain }
-        if nativeVisibility?.items != items {
-            for item in providerItems.values { item.isVisible = items }
-            for shortcut in shortcuts.values { shortcut.item.isVisible = items }
-        }
-        nativeVisibility = (showMain, items)
+        let visible = desktopRow == nil
+        guard nativeVisibility != visible else { return }
+        main.isVisible = visible
+        for item in providerItems.values { item.isVisible = visible }
+        for shortcut in shortcuts.values { shortcut.item.isVisible = visible }
+        nativeVisibility = visible
     }
 
     @objc func togglePlacement() {

@@ -20,29 +20,17 @@ final class WindowPlacement {
 
     func reset() {
         previous = nil
-        draggingWindow = nil
         pending?.cancel()
         pending = nil
     }
 
-    func observe(pid: pid_t, id: Int, frame: CGRect, available: CGRect, workspace: CGRect, covered: Bool) {
-        guard enabled, AXIsProcessTrusted() else { reset(); return }
+    func observe(pid: pid_t, id: Int, frame: CGRect, available: CGRect, overlapsBar: Bool) {
+        if NSEvent.pressedMouseButtons != 0 { reset(); return }
         let current = Observation(pid: pid, id: id, frame: frame, area: available)
-        let sameWindow = previous?.id == id && previous?.pid == pid && previous?.area == available
-        if NSEvent.pressedMouseButtons != 0 {
-            if sameWindow && previous?.frame != frame { draggingWindow = id }
-            pending?.cancel()
-            return
-        }
-        if current == previous { draggingWindow = nil; return }
-        let wasDragging = draggingWindow == id
-        draggingWindow = nil
+        guard current != previous else { return }
         previous = current
         pending?.cancel()
-        let maximized = abs(frame.minX - workspace.minX) <= 2 && abs(frame.minY - workspace.minY) <= 2
-            && abs(frame.width - workspace.width) <= 2 && abs(frame.height - workspace.height) <= 2
-        guard covered, !available.intersection(frame).isEmpty,
-              (!sameWindow && !wasDragging) || maximized else { return }
+        guard overlapsBar else { return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak operation] in
@@ -53,7 +41,6 @@ final class WindowPlacement {
         worker.async { operation.start() }
     }
 
-    private var draggingWindow: Int?
     private static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success else { return nil }

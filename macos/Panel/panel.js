@@ -901,16 +901,9 @@ views.Settings = async (parent) => {
     }
     pos.append(positions);
     if (settings.position !== 'menu') {
-        const hint =
-            settings.overlap && !settings.trusted
-                ? 'A window covers this edge. Allow Accessibility so Agent Bar can make room.'
-                : settings.overlap && !settings.fit
-                  ? 'A window covers this edge. Turn on window fitting to keep the bar visible.'
-                  : settings.overlap
-                    ? 'A window covers this edge. Click the edge handle to reveal the bar.'
-                    : settings.fit
-                      ? 'Fit front windows beside the bar.'
-                      : 'Keep existing window sizes.';
+        const hint = settings.fit && settings.trusted
+            ? 'Windows fit beside the bar when you open, move or resize them.'
+            : 'Enable fitting to keep window controls clear of the bar.';
         row(pos, 'Window layout', hint).append(
             button(
                 settings.trusted
