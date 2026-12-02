@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'"
+        />
+        <link rel="stylesheet" href="panel.css" />
+        <title>Agent Bar</title>
+    </head>
+    <body>
+        <header>
+            <strong>Agent Bar</strong><span id="summary"></span
+            ><button id="prefs" aria-label="Settings">Settings</button>
+        </header>
+        <nav aria-label="Views"></nav>
+        <div id="filters">
+            <input type="search" id="search" aria-label="Search this view" placeholder="Search" /><select
+                id="scope"
+                aria-label="Project or state"
+            ></select
+            ><button id="refresh">Refresh</button>
+        </div>
+        <p id="notice" role="status" hidden></p>
+        <main id="content" aria-live="polite"></main>
+        <script src="scheduler.js"></script>
+        <script src="panel.js"></script>
+    </body>
+</html>

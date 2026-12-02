@@ -3,7 +3,7 @@
 # Agent Bar<a href="https://vetr.dev/agent-bar/"><img align="right" src="docs/images/monte-demo.webp" width="117" alt="Try the interactive Agent Bar demo with Monte"></a>
 
 Agent Bar shows what your AI coding agents (Claude Code, Codex, GitHub Copilot CLI, and Antigravity) are doing, in
-the GNOME top bar. A [macOS prototype](macos/README.md) follows chats in VS Code.
+the GNOME top bar. The [macOS app](macos/README.md) follows VS Code chats from the menu bar or a screen edge.
 
 If you have a Claude chat open in one VS Code window and Codex working in another, which one just finished?
 The top bar tells you. Click the project’s button to go straight to the chat, even if several chats share that
@@ -104,7 +104,7 @@ flowchart TD
 | --- | --- | --- |
 | Linux, GNOME Shell 42 (Ubuntu 22.04), X11 | the top bar | available |
 | Linux, GNOME Shell 43 and later | the top bar | planned |
-| macOS | the menu bar | [VS Code prototype](macos/README.md) |
+| macOS | the menu bar or a screen edge | [Mac setup and placement options](macos/README.md) |
 | Windows | the system tray | planned |
 
 ## Install

@@ -17,14 +17,21 @@ func writeSnapshot(_ updated: Double, _ reviewed: Bool, empty: Bool = false) thr
         ["key": key, "window": "window-" + key, "project": "Shared name", "title": key,
          "state": "finished", "provider": provider, "target": ["kind": "tab"], "unread_at": reviewed ? [:] : ["Reply finished": at]]
     }
-    let bytes = try JSONSerialization.data(withJSONObject: ["updated": updated, "cutoff": now, "rows": rows])
+    let data: [String: Any] = ["updated": updated, "cutoff": now, "rows": rows,
+        "counts": ["working": 1, "waiting": 0, "done": 2, "queues": 3],
+        "usage": ["codex": ["as_of": now, "limits": [["key": "weekly", "name": "Weekly", "left": 49.5]]]],
+        "messages": ["stranded": ["older"]], "tickets": ["open": [["body": "Review results", "ready": true, "after": ["queue:1"]]]],
+        "scheduler": "on", "queue_updated": now, "queue_counts": ["Shared name": ["done": 2, "total": 3]]]
+    let bytes = try JSONSerialization.data(withJSONObject: data)
     try bytes.write(to: file, options: .atomic)
 }
 try writeSnapshot(now, false)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let preferences = UserDefaults(suiteName: UUID().uuidString)!
-let bar = MenuBar(python: command, file: file, settings: preferences)
+preferences.set(false, forKey: "fitWindowsBelowRow")
+preferences.set(true, forKey: "queuesExtension")
+let bar = MenuBar(python: command, file: file, settings: preferences, clusterFile: temp.appendingPathComponent("cluster.json"))
 precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
 precondition(bar.main.button?.title == "AB")
 precondition(bar.providerItems["codex"]?.button?.title == "2/2")
@@ -47,7 +54,7 @@ for (provider, item) in bar.providerItems {
 }
 precondition(Set(bar.shortcuts.values.compactMap { $0.item.button?.title }).count == 3)
 bar.menuNeedsUpdate(bar.menu)
-precondition(bar.menu.items.count == 6)
+precondition(bar.menu.items.count == 8)
 func expectClick(_ key: String) throws {
     let deadline = Date().addingTimeInterval(4)
     while bar.opening && Date() < deadline {
@@ -71,13 +78,19 @@ let controls = stack.arrangedSubviews.compactMap { $0 as? NSButton }
 bar.desktopRow!.contentView!.layoutSubtreeIfNeeded()
 precondition(stack.frame.width >= bar.desktopRow!.frame.width - 25)
 precondition(controls.allSatisfy { !$0.isHidden && $0.frame.width > 0 })
-precondition(controls.map { $0.identifier!.rawValue } == ["menu", "older", "other", "first", "claude", "codex"])
+precondition(controls.map { $0.identifier!.rawValue } == ["menu", "older", "other", "first", "claude", "codex", "quota.codex", "working", "mail", "tickets", "queues", "windows"])
+precondition(!bar.providerItems["codex"]!.isVisible && !bar.shortcuts["first"]!.item.isVisible)
+precondition(bar.menuForControl("tickets")!.items.last?.title == "Review results")
+precondition(bar.menuForControl("queues")!.items.last?.title == "Shared name · 2/3 finished")
+precondition(bar.menuForControl("quota.codex")!.items.contains { $0.title == "Weekly · 49% left" })
+bar.menuForControl("mail")!.performActionForItem(at: 2)
+try expectClick("older")
 controls.first { $0.identifier?.rawValue == "codex" }!.performClick(nil)
 try expectClick("older")
 controls.first { $0.identifier?.rawValue == "first" }!.performClick(nil)
 try expectClick("first")
 bar.toggleDesktopRow()
-precondition(bar.desktopRow == nil && !preferences.bool(forKey: "showDesktopRow"))
+precondition(bar.desktopRow == nil && bar.main.isVisible && bar.providerItems["codex"]!.isVisible && !preferences.bool(forKey: "showDesktopRow"))
 bar.toggleDesktopRow()
 precondition(bar.desktopRow != nil && preferences.bool(forKey: "showDesktopRow"))
 bar.menu.performActionForItem(at: 0)
@@ -106,3 +119,55 @@ precondition(bar.providerItems["codex"]?.menu == nil)
 bar.providerItems["codex"]!.button!.performClick(nil)
 try expectClick("older")
 print("Persistent provider counters, per-chat clicks, idle menus, and stale status passed")
+
+// Each position consumes precisely one edge of the usable primary display.
+let desktop = NSScreen.screens.first!.visibleFrame
+for edge in BarPosition.allCases {
+    bar.setPosition(edge)
+    precondition(bar.position == edge)
+    if edge == .menu {
+        precondition(bar.desktopRow == nil && bar.main.isVisible)
+    } else {
+        let strip = bar.desktopRow!
+        strip.contentView!.layoutSubtreeIfNeeded()
+        precondition(strip.frame == edge.bar(in: desktop))
+        let rest = edge.remaining(desktop)
+        precondition(!rest.intersects(strip.frame) && rest.union(strip.frame) == desktop)
+        precondition(strip.stack.orientation == (edge.vertical ? .vertical : .horizontal))
+        precondition(!bar.providerItems["claude"]!.isVisible)
+        let frames = strip.stack.arrangedSubviews.compactMap { $0 as? NSButton }.map { $0.convert($0.bounds, to: strip.contentView) }
+        precondition(frames.allSatisfy { $0.width > 0 && $0.height > 0 && strip.contentView!.bounds.insetBy(dx: -1, dy: -1).contains($0) })
+        for (first, second) in zip(frames, frames.dropFirst()) { precondition(!first.intersects(second)) }
+    }
+}
+bar.setPosition(.top)
+let menuButton = bar.desktopRow!.stack.arrangedSubviews.compactMap { $0 as? NSButton }.first!
+menuButton.performClick(nil)
+let panel = bar.panel!
+func evaluate(_ script: String) -> String {
+    var done = false, value = ""
+    panel.web.evaluateJavaScript(script) { response, error in
+        value = error?.localizedDescription ?? (response as? String ?? "")
+        done = true
+    }
+    let deadline = Date().addingTimeInterval(4)
+    while !done && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.03)) }
+    return value
+}
+func waitFor(_ check: String, _ expected: String) {
+    let deadline = Date().addingTimeInterval(12)
+    var actual = ""
+    repeat {
+        actual = evaluate(check)
+        if actual == expected { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    } while Date() < deadline
+    fatalError("Expected \(expected), got \(actual): \(evaluate("document.body?.innerText"))")
+}
+waitFor("document.querySelector('nav button')?.textContent", "Chats")
+waitFor("document.querySelector('nav')?.textContent.includes('Queues') && !document.querySelector('nav')?.textContent.includes('Cluster') ? 'ok' : ''", "ok")
+_ = evaluate("document.getElementById('prefs').click()")
+waitFor("document.querySelector('select[aria-label=\"Bar position\"]')?.value", "top")
+_ = evaluate("let position = document.querySelector('select[aria-label=\"Bar position\"]'); position.value = 'right'; position.dispatchEvent(new Event('change')); 'ok'")
+precondition(bar.position == .right)
+print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")

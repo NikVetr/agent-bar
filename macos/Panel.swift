@@ -1,0 +1,167 @@
+import AppKit
+import WebKit
+
+/// The popover loads only bundled assets. User content reaches WebKit as JSON, never as JavaScript source.
+final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+    private let popover = NSPopover()
+    let web: WKWebView
+    private let assets: URL
+    private weak var bar: MenuBar?
+    private var tab = "Chats"
+    private var loaded = false
+
+    init(bar: MenuBar) {
+        self.bar = bar
+        let development = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Panel")
+        assets = Bundle.main.url(forResource: "Panel", withExtension: nil) ?? development
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        web = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "agentBar")
+        web.navigationDelegate = self
+        let view = NSViewController()
+        view.view = web
+        popover.contentViewController = view
+        popover.behavior = .transient
+        web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets)
+    }
+
+    func show(_ tab: String, from button: NSView, edge: BarPosition) {
+        self.tab = tab
+        let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
+        popover.contentSize = NSSize(width: min(690, size.width-40), height: min(620, size.height-60))
+        let side: NSRectEdge
+        switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
+        if loaded { selectTab() }
+    }
+
+    func refreshIfOpen() {
+        guard loaded, popover.isShown else { return }
+        web.evaluateJavaScript("window.refreshPanel()")
+    }
+
+    private func selectTab() {
+        web.callAsyncJavaScript("return window.showTab(tab)", arguments: ["tab":tab], in: nil, in: .page) { _ in }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; selectTab() }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.request.url?.standardizedFileURL == assets.appendingPathComponent("index.html").standardizedFileURL ? .allow : .cancel)
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, let bar, let args = message.body as? [String], let op = args.first else {
+            replyHandler(nil, "Invalid panel request"); return
+        }
+        do {
+            switch op {
+            case "read":
+                let names = ["snapshot":"snapshot.json","history":"inventory.json","checklists":"checklists.json"]
+                if args.count == 2, let name = names[args[1]] {
+                    let url = args[1] == "snapshot" ? bar.file : bar.file.deletingLastPathComponent().appendingPathComponent(name)
+                    if args[1] != "snapshot", !FileManager.default.fileExists(atPath: url.path) { replyHandler([:],nil); return }
+                    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+                    // The inventory also contains per-file indexing offsets, which the view never needs.
+                    if args[1] == "history", let dict = json as? [String:Any] { replyHandler(dict["conversations"] ?? [],nil) }
+                    else { replyHandler(json,nil) }
+                } else if args == ["read","settings"] { replyHandler(bar.panelSettings(),nil) }
+                else if args == ["read","cluster"], bar.clusterEnabled {
+                    replyHandler(try JSONSerialization.jsonObject(with: Data(contentsOf: bar.clusterSource)),nil)
+                } else { replyHandler(nil,"Data source unavailable") }
+            case "position":
+                guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }
+                popover.performClose(nil)
+                bar.setPosition(position)
+                replyHandler(true,nil)
+            case "quit":
+                replyHandler(true,nil)
+                NSApp.terminate(nil)
+            case "fit": bar.togglePlacement(); replyHandler(bar.panelSettings(),nil)
+            case "extension":
+                guard args.count == 3, ["queues","cluster"].contains(args[1]), ["connect","remove"].contains(args[2]) else { replyHandler(nil,"Unknown extension"); return }
+                try bar.configureExtension(args[1], connect: args[2] == "connect")
+                replyHandler(bar.panelSettings(),nil)
+            case "setting":
+                guard args.count == 3, ["git","pullRequests","messages","claudeUsage","costs","resumeCodex","resumeClaude"].contains(args[1]), ["true","false"].contains(args[2]) else { replyHandler(nil,"Unknown setting"); return }
+                try bar.saveCollectorSettings([args[1]:args[2]=="true"]); replyHandler(true,nil)
+            case "copy":
+                guard args.count == 2 else { replyHandler(nil,"Nothing to copy");return }
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(args[1], forType: .string)
+                replyHandler(true,nil)
+            case "cli":
+                let cmd = Array(args.dropFirst())
+                let allowed = ["focus-window","focus","continue","ack","show-scm","clear-queues","info","usage","cost","inventory","search-history","resume","transcript","export","ticket","reset-limit","raise-limit","node","queue-dependencies"]
+                guard let name = cmd.first, allowed.contains(name) else { replyHandler(nil,"Unknown action");return }
+                if ["focus-window","focus","resume","show-scm","transcript"].contains(name) { popover.performClose(nil) }
+                let python = bar.python
+                let invocation = name == "node" ? cmd + ["--source",bar.clusterSource.deletingLastPathComponent().path] : cmd
+                run(python, ["-m", "agent_bar"] + invocation, reply: replyHandler)
+            case "scheduler":
+                guard args.count >= 3, ["queues","cluster"].contains(args[1]),
+                      args[1] == "queues" ? bar.queuesEnabled : bar.clusterEnabled else {
+                    replyHandler(nil,"Connect the ROTA extension in Settings first"); return
+                }
+                let fm = FileManager.default
+                let paths = [fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/rota").path, "/opt/homebrew/bin/rota", "/usr/local/bin/rota"] +
+                    (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/rota" }
+                guard let path = paths.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+                    replyHandler(nil,"Queue and host adjustments need the ROTA command on this Mac."); return
+                }
+                if args.count == 3 && args[2] == "describe" {
+                    let source = args[1] == "queues" ? bar.queueSource.deletingLastPathComponent().appendingPathComponent("cluster-status.json") : bar.clusterSource
+                    run(URL(fileURLWithPath: path), ["control","describe","--snapshot",source.path], reply: replyHandler)
+                } else if args.count == 4 && args[2] == "apply", args[3].utf8.count < 16_384 {
+                    run(URL(fileURLWithPath: path), ["control","apply"], input: Data(args[3].utf8), reply: replyHandler)
+                } else { replyHandler(nil,"Unknown scheduler command") }
+            case "openLink":
+                guard args.count == 2, let url = URL(string: args[1]), url.scheme == "https", url.host != nil else {
+                    replyHandler(nil,"Invalid repository link"); return
+                }
+                replyHandler(NSWorkspace.shared.open(url),nil)
+            case "newWindow":
+                let code = URL(fileURLWithPath: "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+                let task = Process()
+                task.executableURL = code
+                task.arguments = ["--new-window"]
+                try task.run()
+                popover.performClose(nil)
+                replyHandler(true,nil)
+            case "watchGit":
+                let marker = bar.file.deletingLastPathComponent().appendingPathComponent("git-watched")
+                try Data().write(to: marker, options: .atomic)
+                replyHandler(true,nil)
+            default: replyHandler(nil,"Unknown panel request")
+            }
+        } catch { replyHandler(nil,error.localizedDescription) }
+    }
+
+    private func run(_ executable: URL, _ arguments: [String], input: Data? = nil, reply: @escaping (Any?, String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let process = Process(), output = Pipe(), stdin = Pipe()
+                process.executableURL = executable
+                process.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/Applications/Visual Studio Code.app/Contents/Resources/app/bin:/opt/homebrew/bin:/usr/local/bin"
+                process.environment = env
+                process.standardOutput = output
+                if input != nil { process.standardInput = stdin }
+                try process.run()
+                if let input {
+                    try stdin.fileHandleForWriting.write(contentsOf: input)
+                    try stdin.fileHandleForWriting.close()
+                }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard let json = try? JSONSerialization.jsonObject(with: data) else {
+                    throw NSError(domain: "AgentBar", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "No response from " + executable.lastPathComponent])
+                }
+                let error = (json as? [String:Any])?["error"]
+                let reason = error as? String ?? (error as? [String:Any])?["message"] as? String ?? "Command failed"
+                DispatchQueue.main.async { reply(process.terminationStatus == 0 ? json : nil, process.terminationStatus == 0 ? nil : reason) }
+            } catch { DispatchQueue.main.async { reply(nil,error.localizedDescription) } }
+        }
+    }
+}

@@ -12,8 +12,14 @@ struct Chat: Decodable {
 struct Snapshot: Decodable {
     let updated, cutoff: Double
     let rows: [Chat]
-    struct Counts: Decodable { let working, waiting: Int? }
+    struct Counts: Decodable { let working, waiting, done, queues: Int? }
     let counts: Counts?
+    let usage: [String: Quota]?
+    let messages: Messages?
+    let tickets: Tickets?
+    let scheduler: String?
+    let queue_counts: [String: QueueCount]?
+    let queue_updated: Double?
 }
 
 final class MenuBar: NSObject, NSMenuDelegate {
@@ -35,11 +41,25 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var shortcuts: [String: ReviewButton] = [:]
     var desktopRow: DesktopRow?
     private let settings: UserDefaults
+    private var indicators: [BarIndicator] = []
+    private var clusterFile: URL
+    private var clusterModified: Date?
+    private var clusterReading: ClusterReading?
+    private(set) var panel: Panel?
+    var clusterEnabled: Bool { settings.bool(forKey: "clusterExtension") }
+    var queuesEnabled: Bool { settings.bool(forKey: "queuesExtension") }
+    var clusterSource: URL { clusterFile }
+    private var extraItems: [String: NSStatusItem] = [:]
+    private var edge: BarPosition { BarPosition(rawValue: settings.string(forKey: "barPosition") ?? "") ?? (settings.bool(forKey: "showDesktopRow") ? .top : .menu) }
+    var position: BarPosition { edge }
+    private var nativeVisibility: (main: Bool, items: Bool)?
     var reason = "Waiting for Agent Bar"
     var opening = false
 
     init(python: URL, file: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".local/state/agent-bar/snapshot.json"), settings: UserDefaults = .standard) {
+        .appendingPathComponent(".local/state/agent-bar/snapshot.json"), settings: UserDefaults = .standard,
+        clusterFile: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota/cluster-status.json")) {
+        self.clusterFile = settings.string(forKey: "clusterPath").map { URL(fileURLWithPath: $0) } ?? clusterFile
         self.settings = settings
         self.python = python
         self.file = file
@@ -49,7 +69,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
         main.button?.font = .systemFont(ofSize: 13, weight: .semibold)
         main.button?.setAccessibilityLabel("Agent Bar")
         main.button?.toolTip = "Agent Bar · Open chats"
-        main.menu = menu
+        main.button?.target = self
+        main.button?.action = #selector(showPanelButton(_:))
+        main.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         menu.delegate = self
         for (provider, name) in providers {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -62,8 +84,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
             providerItems[provider] = item
             providerMenus[provider] = list
         }
-        settings.register(defaults: ["showDesktopRow": true])
-        if settings.bool(forKey: "showDesktopRow") { createDesktopRow() }
+        settings.register(defaults: ["showDesktopRow": true, "fitWindowsBelowRow": true])
+        if edge != .menu { createDesktopRow() }
         refresh()
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.4
@@ -92,40 +114,163 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     private func createDesktopRow() {
-        let row = DesktopRow()
+        let row = DesktopRow(edge: edge)
+        row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
         row.selected = { [weak self] id, button in
             guard let self else { return }
             if let selection = self.destinations[id] { self.open(selection) }
-            else if let menu = id == "menu" ? self.menu : self.providerMenus[id] {
+            else if id == "menu" || self.indicators.contains(where: { $0.control.id == id }) {
+                self.showPanel(id, anchor: button)
+            } else if let menu = self.menuForControl(id) {
                 menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY), in: button)
             }
         }
         desktopRow = row
     }
 
-    @objc func toggleDesktopRow() {
-        if let row = desktopRow {
-            row.orderOut(nil)
-            desktopRow = nil
-        } else {
-            createDesktopRow()
-            modified = nil
-            refresh()
+    private func showPanel(_ id: String, anchor: NSView) {
+        let tabs = ["windows":"Windows", "mail":"Messages", "tickets":"Tickets", "queues":"Queues", "cluster":"Cluster"]
+        let tab = id.hasPrefix("quota.") ? "Quota" : tabs[id] ?? (["working","waiting"].contains(id) ? id : "Chats")
+        if panel == nil { panel = Panel(bar: self) }
+        panel?.show(tab, from: anchor, edge: anchor is NSStatusBarButton ? .menu : edge)
+    }
+
+    @objc private func showPanelButton(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+            return
         }
-        settings.set(desktopRow != nil, forKey: "showDesktopRow")
+        showPanel(sender.identifier?.rawValue ?? "menu", anchor: sender)
+    }
+
+    private var settingsFile: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/agent-bar/settings.json") }
+
+    var queueSource: URL {
+        let saved = (try? Data(contentsOf: settingsFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] }
+        if let path = saved?["queueSnapshot"] as? String { return URL(fileURLWithPath: path) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota/queue-progress.tsv")
+    }
+
+    func panelSettings() -> [String:Any] {
+        let collector = (try? Data(contentsOf: settingsFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } ?? [:]
+        return ["position":edge.rawValue, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
+                "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector]
+    }
+
+    func saveCollectorSettings(_ update: [String:Any]) throws {
+        var saved: [String:Any] = [:]
+        if FileManager.default.fileExists(atPath: settingsFile.path) {
+            guard let current = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsFile)) as? [String:Any] else { throw CocoaError(.fileReadCorruptFile) }
+            saved = current
+        }
+        saved.merge(update) { _, new in new }
+        try FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: saved, options: [.prettyPrinted,.sortedKeys]).write(to: settingsFile, options: .atomic)
+    }
+
+    func configureExtension(_ name: String, connect: Bool) throws {
+        if connect {
+            let filename = name == "queues" ? "queue-progress.tsv" : "cluster-status.json"
+            let picker = NSOpenPanel()
+            picker.message = "Choose the ROTA collector folder containing " + filename
+            picker.canChooseDirectories = true
+            picker.canChooseFiles = false
+            picker.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota")
+            guard picker.runModal() == .OK, let folder = picker.url else { return }
+            let source = folder.appendingPathComponent(filename)
+            guard FileManager.default.isReadableFile(atPath: source.path) else { throw NSError(domain: "AgentBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "The selected folder does not contain " + filename]) }
+            if name == "queues" { try saveCollectorSettings(["scheduler":true, "queueSnapshot":source.path]) }
+            else {
+                _ = try JSONDecoder().decode(ClusterReading.self, from: Data(contentsOf: source))
+                clusterFile = source
+                clusterModified = nil
+                settings.set(source.path, forKey: "clusterPath")
+            }
+        } else if name == "queues" { try saveCollectorSettings(["scheduler":false]) }
+        settings.set(connect, forKey: name + "Extension")
+        modified = nil
+        refresh()
+    }
+
+    func menuForControl(_ id: String) -> NSMenu? {
+        if id == "menu" { return menu }
+        if let provider = providerMenus[id] { return provider }
+        guard let info = indicators.first(where: { $0.control.id == id }) else { return nil }
+        let menu = NSMenu(title: info.control.help)
+        menu.addItem(withTitle: info.control.help, action: nil, keyEquivalent: "")
+        if !info.lines.isEmpty || !info.chats.isEmpty { menu.addItem(.separator()) }
+        for line in info.lines { menu.addItem(withTitle: line, action: nil, keyEquivalent: "") }
+        if let cutoff = snapshot?.cutoff {
+            for chat in info.chats {
+                let item = menu.addItem(withTitle: chat.label, action: chat.canOpen ? #selector(openMenuChat(_:)) : nil, keyEquivalent: "")
+                item.target = self
+                item.representedObject = Selection(chat: chat, cutoff: cutoff)
+            }
+        }
+        return menu
+    }
+
+    private func updateNativeVisibility() {
+        let items = desktopRow == nil
+        let showMain = items || desktopRow?.covered == true
+        if nativeVisibility?.main != showMain { main.isVisible = showMain }
+        if nativeVisibility?.items != items {
+            for item in providerItems.values { item.isVisible = items }
+            for shortcut in shortcuts.values { shortcut.item.isVisible = items }
+        }
+        nativeVisibility = (showMain, items)
+    }
+
+    @objc func togglePlacement() {
+        guard let row = desktopRow else { return }
+        if AXIsProcessTrusted() {
+            row.placement.enabled.toggle()
+        } else {
+            row.placement.enabled = true
+            WindowPlacement.requestAccess()
+        }
+        row.placement.reset()
+        settings.set(row.placement.enabled, forKey: "fitWindowsBelowRow")
+        refresh()
+    }
+
+    @objc func toggleDesktopRow() {
+        setPosition(desktopRow == nil ? .top : .menu)
+    }
+
+    func setPosition(_ position: BarPosition) {
+        desktopRow?.orderOut(nil)
+        desktopRow = nil
+        settings.set(position.rawValue, forKey: "barPosition")
+        settings.set(position != .menu, forKey: "showDesktopRow")
+        if position != .menu { createDesktopRow() }
+        nativeVisibility = nil
+        modified = nil
+        refresh()
+    }
+
+    @objc func choosePosition(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String, let position = BarPosition(rawValue: id) { setPosition(position) }
     }
 
     func refresh() {
         desktopRow?.placeOnDesktop()
+        updateNativeVisibility()
+        let stamp = clusterEnabled ? (try? clusterFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate : nil
+        let clusterChanged = stamp != clusterModified
+        if clusterChanged {
+            clusterModified = stamp
+            clusterReading = (try? Data(contentsOf: clusterFile)).flatMap { try? JSONDecoder().decode(ClusterReading.self, from: $0) }
+        }
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             let date = attrs[.modificationDate] as? Date
             let number = attrs[.systemFileNumber] as? NSNumber
             let sameFile = date == modified && number == fileNumber
-            if sameFile, let previous = snapshot, Date().timeIntervalSince1970 - previous.updated <= 25 {
+            if sameFile, !clusterChanged, let previous = snapshot, Date().timeIntervalSince1970 - previous.updated <= 25 {
                 return
             }
-            if sameFile && snapshot == nil { return }
+            if sameFile && !clusterChanged && snapshot == nil { return }
             snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file))
             modified = date
             fileNumber = number
@@ -139,6 +284,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             fileNumber = nil
             reason = FileManager.default.fileExists(atPath: file.path) ? "Cannot read Agent Bar status" : "Waiting for Agent Bar"
         }
+        panel?.refreshIfOpen()
         let rows = snapshot?.rows ?? []
         var seen = Set<String>()
         let ready = rows.filter { $0.canOpen && !$0.unread_at.isEmpty }.sorted {
@@ -182,6 +328,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 usedSlots.insert(slot)
                 place(item, name: "AgentBar.Review.\(slot)", position: 310 + 55 * slot)
                 shortcuts[chat.key] = ReviewButton(item: item, slot: slot)
+                item.isVisible = desktopRow == nil
                 item.button?.identifier = NSUserInterfaceItemIdentifier(chat.key)
                 item.button?.image = icons[chat.provider]
                 item.button?.imagePosition = .imageLeading
@@ -197,17 +344,36 @@ final class MenuBar: NSObject, NSMenuDelegate {
             item.button?.setAccessibilityLabel("Open \(name) chat: \(chat.label)")
             if let data = snapshot { destinations[chat.key] = Selection(chat: chat, cutoff: data.cutoff) }
         }
+        let now = Date().timeIntervalSince1970
+        indicators = snapshot?.indicators(now: now) ?? []
+        if !queuesEnabled { indicators.removeAll { $0.control.id == "queues" } }
+        if clusterEnabled, let clusterReading { indicators.append(clusterReading.indicator(now: now)) }
+        let wanted = desktopRow == nil ? Set(indicators.map { $0.control.id }) : []
+        for id in Set(extraItems.keys).subtracting(wanted) {
+            if let item = extraItems.removeValue(forKey: id) { NSStatusBar.system.removeStatusItem(item) }
+        }
+        for info in indicators where wanted.contains(info.control.id) {
+            let key = info.control.id
+            let item = extraItems[key] ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            extraItems[key] = item
+            item.button?.title = info.control.title
+            item.button?.toolTip = info.control.help
+            item.button?.image = info.control.provider.flatMap { icons[$0] } ?? info.control.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            item.button?.imagePosition = .imageLeading
+            item.button?.identifier = NSUserInterfaceItemIdentifier(key)
+            item.button?.target = self
+            item.button?.action = #selector(showPanelButton(_:))
+        }
         if let row = desktopRow {
             let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
                 guard let b = providerItems[provider]?.button else { return nil }
-                return DesktopRow.Control(id: provider, title: "\(name) \(b.title)", help: b.toolTip ?? name, provider: provider)
+                return DesktopRow.Control(id: provider, title: b.title, help: b.toolTip ?? name, provider: provider)
             }
             let reviews = ready.compactMap { chat -> DesktopRow.Control? in
                 guard let b = shortcuts[chat.key]?.item.button else { return nil }
                 return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider)
             }
-            let status = snapshot?.counts.map { "\($0.working ?? 0) working  ·  \($0.waiting ?? 0) waiting" }
-            row.update(reviews: reviews, counters: counters, status: snapshot == nil ? reason : status ?? "", icons: icons)
+            row.update(reviews: reviews, counters: counters + indicators.map(\.control), status: snapshot == nil ? reason : "", icons: icons)
         }
     }
 
@@ -229,9 +395,28 @@ final class MenuBar: NSObject, NSMenuDelegate {
         }
         guard menu === self.menu else { return }
         menu.addItem(.separator())
-        let toggle = menu.addItem(withTitle: desktopRow == nil ? "Show second row" : "Hide second row",
-                                  action: #selector(toggleDesktopRow), keyEquivalent: "")
-        toggle.target = self
+        let choices = NSMenu()
+        for position in BarPosition.allCases {
+            let pick = choices.addItem(withTitle: position.label, action: #selector(choosePosition(_:)), keyEquivalent: "")
+            pick.representedObject = position.rawValue
+            pick.target = self
+            pick.state = edge == position ? .on : .off
+        }
+        menu.addItem(withTitle: "Placement", action: nil, keyEquivalent: "").submenu = choices
+        if let row = desktopRow {
+            let title = AXIsProcessTrusted() ? "Keep space for Agent Bar" : "Allow Agent Bar to make room…"
+            let fit = menu.addItem(withTitle: title, action: #selector(togglePlacement), keyEquivalent: "")
+            fit.target = self
+            fit.state = row.placement.enabled && AXIsProcessTrusted() ? .on : .off
+            if !indicators.isEmpty {
+                let summary = NSMenu()
+                for info in indicators {
+                    let entry = summary.addItem(withTitle: info.control.help, action: nil, keyEquivalent: "")
+                    entry.submenu = menuForControl(info.control.id)
+                }
+                menu.addItem(withTitle: "Status", action: nil, keyEquivalent: "").submenu = summary
+            }
+        }
         menu.addItem(withTitle: "Quit Agent Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 

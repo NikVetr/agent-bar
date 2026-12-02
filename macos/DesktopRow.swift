@@ -5,20 +5,27 @@ final class DesktopRow: NSPanel {
     struct Control: Equatable {
         let id, title, help: String
         var provider: String?
+        var symbol: String?
     }
 
     let stack = NSStackView()
     private let spacer = NSView()
+    let placement = WindowPlacement()
+    private let backdrop = RowBackground()
+    private(set) var covered = true
     private let activity = NSTextField(labelWithString: "")
     private var reviews: [Control] = []
     private var counters: [Control] = []
     private var icons: [String: NSImage] = [:]
-    private var lastWidth: CGFloat = -1
+    private var lastLength: CGFloat = -1
     var selected: ((String, NSButton) -> Void)?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init() {
+    let edge: BarPosition
+
+    init(edge: BarPosition = .top) {
+        self.edge = edge
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
@@ -27,45 +34,24 @@ final class DesktopRow: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenNone, .ignoresCycle]
-        let surface = NSView()
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .clear
-            glass.cornerRadius = 0
-            glass.contentView = surface
-            contentView = glass
-        } else {
-            installMenuMaterial(around: surface)
-        }
-        #else
-        installMenuMaterial(around: surface)
-        #endif
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 9
+        let surface = backdrop
+        contentView = surface
+        stack.orientation = edge.vertical ? .vertical : .horizontal
+        stack.alignment = edge.vertical ? .leading : .centerY
+        stack.spacing = edge.vertical ? 6 : 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
-            stack.centerYAnchor.constraint(equalTo: surface.centerYAnchor)
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: edge.vertical ? 6 : 12),
+            edge.vertical ? stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 8) : stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
+            edge.vertical ? stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -8) : stack.centerYAnchor.constraint(equalTo: surface.centerYAnchor)
         ])
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        if edge.vertical { stack.widthAnchor.constraint(equalTo: surface.widthAnchor, constant: -12).isActive = true }
+        spacer.setContentHuggingPriority(.defaultLow, for: edge.vertical ? .vertical : .horizontal)
+        activity.lineBreakMode = .byTruncatingTail
         activity.font = .systemFont(ofSize: 12)
         activity.textColor = .secondaryLabelColor
         setAccessibilityLabel("Agent Bar controls")
-    }
-
-    private func installMenuMaterial(around surface: NSView) {
-        let effect = NSVisualEffectView()
-        effect.blendingMode = .behindWindow
-        effect.material = .menu
-        effect.state = .active
-        surface.autoresizingMask = [.width, .height]
-        surface.frame = effect.bounds
-        effect.addSubview(surface)
-        contentView = effect
     }
 
     func update(reviews: [Control], counters: [Control], status: String, icons: [String: NSImage]) {
@@ -85,9 +71,13 @@ final class DesktopRow: NSPanel {
         button.toolTip = control.help
         button.setAccessibilityLabel(control.help)
         if let provider = control.provider { button.image = icons[provider] }
-        if control.id == "menu" { button.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil) }
+        if let symbol = control.symbol { button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         button.imagePosition = button.image == nil ? .noImage : .imageLeading
         button.setContentHuggingPriority(.required, for: .horizontal)
+        if edge.vertical {
+            button.lineBreakMode = .byTruncatingTail
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: max(40, frame.width - 12)).isActive = true
+        }
         return button
     }
 
@@ -96,22 +86,22 @@ final class DesktopRow: NSPanel {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        let main = button(Control(id: "menu", title: "Agent Bar", help: "Show all chats"))
+        let main = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
         let providers = counters.map(button)
         stack.addArrangedSubview(main)
-        var remaining = frame.width - 24 - (providers + [main]).reduce(CGFloat.zero) { $0 + $1.fittingSize.width + stack.spacing }
+        var remaining = (edge.vertical ? frame.height : frame.width) - 24 - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
         let showStatus = remaining > activity.fittingSize.width + 100 && !activity.stringValue.isEmpty
         if showStatus { remaining -= activity.fittingSize.width + stack.spacing }
         for review in reviews {
             let item = button(review)
-            remaining -= item.fittingSize.width + stack.spacing
+            remaining -= (edge.vertical ? item.fittingSize.height : item.fittingSize.width) + stack.spacing
             if remaining < 0 { break } // Every review remains reachable from the main button.
             stack.addArrangedSubview(item)
         }
         stack.addArrangedSubview(spacer)
         if showStatus { stack.addArrangedSubview(activity) }
         for provider in providers { stack.addArrangedSubview(provider) }
-        lastWidth = frame.width
+        lastLength = edge.vertical ? frame.height : frame.width
     }
 
     @objc private func choose(_ sender: NSButton) {
@@ -119,11 +109,13 @@ final class DesktopRow: NSPanel {
     }
 
     func placeOnDesktop() {
+        covered = true
         guard let primary = NSScreen.screens.first else { orderOut(nil); return }
         let desktop = primary.visibleFrame
-        let rect = NSRect(x: desktop.minX, y: desktop.maxY - 28, width: desktop.width, height: 28)
+        let rect = edge.bar(in: desktop)
         if frame != rect { setFrame(rect, display: true) }
-        if lastWidth != rect.width { layoutControls() }
+        backdrop.update(screen: primary)
+        if lastLength != (edge.vertical ? rect.height : rect.width) { layoutControls() }
 
         // WindowServer returns windows front to back, with Quartz coordinates measured
         // from the primary display's upper left. Only inspect public geometry and IDs.
@@ -145,13 +137,21 @@ final class DesktopRow: NSPanel {
                   let frame = CGRect(dictionaryRepresentation: bounds),
                   !screen.intersection(frame).isEmpty, frame.width > 1, frame.height > 1 else { continue }
             if document != nil { break }
+            let space = edge.remaining(desktop)
+            let area = CGRect(x: space.minX, y: primary.frame.maxY - space.maxY, width: space.width, height: space.height)
+            let band = CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+            covered = !frame.intersection(band).isEmpty
             if frame.contains(screen) {
                 if isVisible { orderOut(nil) }
                 return
             }
+            if covered, screen.contains(CGPoint(x: frame.midX, y: frame.midY)), let pid = w[kCGWindowOwnerPID as String] as? Int32 {
+                placement.fit(pid: pid, id: number, frame: frame, desktop: area)
+            } else { placement.reset() }
             document = number
             if rowFirst { break }
         }
+        if document == nil { covered = false; placement.reset() }
         if let document {
             order(.below, relativeTo: document)
         } else if !rowFirst {

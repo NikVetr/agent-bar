@@ -35,6 +35,7 @@ PRUNE_EVERY = 3600  # Seconds between clean-ups of what closed chats, windows an
 STALE_WINDOW = 86400  # How long to keep abandoned bridge files.
 SETTINGS = Path.home() / '.config/agent-bar/settings.json'  # Written by the panel.
 # Replaced atomically by the ROTA monitor on each of its refreshes.
+DEFAULT_SCHEDULER = sys.platform != 'darwin'
 QUEUES = Path(os.environ.get('ROTA_QUEUE_SNAPSHOT')
               or Path.home() / '.local/state/rota/queue-progress.tsv')
 
@@ -62,7 +63,7 @@ class Tracker:
         self.providers = Providers()
         self.providers.views = self.ledger.data.setdefault('codex_views', {})
         self.rows, self.windows, self.warnings = [], {}, []
-        self.quiet, self.scheduler, self.settings_stamp = QUIET, True, None
+        self.quiet, self.scheduler, self.settings_stamp = QUIET, DEFAULT_SCHEDULER, None
         self.git_enabled, self.repositories, self.git = True, Repositories(), None
         self.pull_requests = False  # Whether the user turned on asking GitHub about each branch's pull request.
         self.messages_enabled = True
@@ -80,6 +81,7 @@ class Tracker:
         self.workflow_lock = asyncio.Lock()
         self.workflow_result, self.workflow_at, self.workflow_tags = None, 0, set()
         # 'on', 'off' (turned off in settings) or 'missing' (ROTA is not set up here).
+        self.queue_file = QUEUES
         self.scheduler_status = 'on'
         self.queue_mtime = max((q.get('observed', 0) for q in self.ledger.data['queues'].values()), default=0)
         self.last_saved = None
@@ -100,7 +102,11 @@ class Tracker:
                 saved = json.loads(SETTINGS.read_text())
                 if not isinstance(saved, dict): raise ValueError('not a JSON object')
                 self.quiet = int(saved.get('quietMinutes', QUIET // 60)) * 60
-                self.scheduler = saved.get('scheduler', True) is not False
+                self.scheduler = saved.get('scheduler', DEFAULT_SCHEDULER) is not False
+                queue_file = Path(saved.get('queueSnapshot') or QUEUES)
+                if queue_file != self.queue_file:
+                    self.queue_file, self.queue_mtime = queue_file, 0
+                    self.workflow_result = None
                 self.git_enabled = saved.get('git', True) is not False
                 self.messages_enabled = saved.get('messages', True) is not False
                 self.claude_reads = saved.get('claudeUsage', False) is True
@@ -111,8 +117,11 @@ class Tracker:
                 self.pull_requests = saved.get('pullRequests', False) is True
                 self.settings_stamp = stamp
         except FileNotFoundError:
+            if self.queue_file != QUEUES:
+                self.queue_file, self.queue_mtime = QUEUES, 0
             self.quiet, self.settings_stamp = QUIET, None
-            self.scheduler = self.git_enabled = self.messages_enabled = self.costs_enabled = True
+            self.scheduler = DEFAULT_SCHEDULER
+            self.git_enabled = self.messages_enabled = self.costs_enabled = True
             self.claude_reads = self.resume_codex = self.resume_claude = self.pull_requests = False
             self.resume_note_hours = RESUME_NOTE_HOURS
         except (OSError, ValueError, TypeError) as error:
@@ -184,11 +193,11 @@ class Tracker:
                 warnings.append(f'Hook event error: {error}')
         # The monitor owns collection. We read only its local snapshot, never SMB
         # queue directories or worker logs, and only when it has changed.
-        self.scheduler_status = 'off' if not self.scheduler else 'on' if QUEUES.parent.exists() else 'missing'
+        self.scheduler_status = 'off' if not self.scheduler else 'on' if self.queue_file.parent.exists() else 'missing'
         try:
             if self.scheduler_status != 'on': raise FileNotFoundError
-            stamp = QUEUES.stat().st_mtime
-            values = queue_snapshot(QUEUES) if stamp > self.queue_mtime else None
+            stamp = self.queue_file.stat().st_mtime
+            values = queue_snapshot(self.queue_file) if stamp > self.queue_mtime else None
             # An empty snapshot is not evidence that the listed queues ended, but it is a fresh one.
             if values:
                 for value in values:
@@ -396,6 +405,13 @@ class Tracker:
         return {'ok': True, 'input': bool(result.get('input'))}
 
     async def focus_mac(self, key, window_id):
+        if not any(r['window'] == window_id and r['key'] == key and (r['target'] or {}).get('kind') in messages.VSCODE
+                   for r in self.rows):
+            raise ValueError('The chat is no longer open in this window')
+        await self.raise_mac_window(window_id)
+        await self.navigate(key, window_id, require_focus=True)
+
+    async def raise_mac_window(self, window_id):
         window = self.windows.get(window_id) or {}
         uri = window.get('focusUri') or ''
         link = urlsplit(uri)
@@ -403,9 +419,6 @@ class Tracker:
                 or link.netloc.lower() != 'agent-bar.agent-bar-bridge' or link.path != '/focus'
                 or time.time() - window.get('updated', 0) > 15):
             raise ValueError('A live Mac VS Code window with the current Agent Bar bridge is required')
-        if not any(r['window'] == window_id and r['key'] == key and (r['target'] or {}).get('kind') in messages.VSCODE
-                   for r in self.rows):
-            raise ValueError('The chat is no longer open in this window')
         resource = window.get('macWorkspace')
         request = None
         began = time.time()
@@ -425,7 +438,6 @@ class Tracker:
             except FileNotFoundError: break
             confirmed = report.get('focusRequest') == request if request else report['updated'] >= began
             if confirmed and report.get('focused') and time.time() - report['updated'] < 15:
-                await self.navigate(key, window_id, require_focus=True)
                 return
             await asyncio.sleep(.15)
         raise ValueError('VS Code did not focus this window. If it asks to open the link, allow it and retry.')
@@ -540,7 +552,7 @@ class Tracker:
             if self.workflow_result is None or not tags <= self.workflow_tags or time.monotonic() - self.workflow_at >= 30:
                 tracked = {tag: q.get('started') for tag, q in queues.items()}
                 cached = self.ledger.data.get('queue_workflows', {})
-                path = QUEUES.with_name('cluster-status.json')
+                path = self.queue_file.with_name('cluster-status.json')
                 declarations, result = await asyncio.to_thread(queue_workflows.read, path, tracked, cached, tags)
                 self.ledger.data['queue_workflows'] = declarations
                 self.save_ledger()
@@ -558,7 +570,12 @@ class Tracker:
         if op == 'snapshot': return self.snapshot()
         if op == 'navigate': return await self.navigate(command['key'], command['window'], command.get('input', False))
         if op == 'continue': return await self.go_on(command['key'])
-        if op == 'show-scm': return await self.show_scm(command['window'])
+        if op == 'focus-window':
+            await self.raise_mac_window(command['window'])
+            return {'ok': True}
+        if op == 'show-scm':
+            if sys.platform == 'darwin': await self.raise_mac_window(command['window'])
+            return await self.show_scm(command['window'])
         if op in ('ack', 'focus'):
             if command['key'] not in self.ledger.data['conversations']:
                 raise ValueError('Unknown conversation')

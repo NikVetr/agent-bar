@@ -1,34 +1,38 @@
 # Agent Bar on macOS
 
-Click **AB** on the right side of the menu bar to list open VS Code chats. The orange **✳** (Claude) and teal **⌘** (Codex) counters show chats needing review / chats open. Both stay visible at `0/0`. Click a counter to open its oldest review, or to list that provider’s chats when none need review.
+Open **Agent Bar.app** and click **AB**. The dropdown has Chats, Git, Messages, Tickets, History, Quota and Info. The Claude and Codex buttons show how many of each provider’s open VS Code chats need review. Click a counter to open its oldest review, or a project button to go straight to that conversation. Click a weekly quota, activity, message or ticket count to open its view.
 
-The primary display also has a translucent second row with provider counters, working and waiting counts, and one-click reviews. A window that reaches the menu bar takes precedence over the row. To see both, leave 28 points above the window (in Rectangle, use a 28-point top screen-edge gap for Maximize). Click **AB → Hide second row** to use just the native menu bar.
+**AB → Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows and use the current desktop picture for their background. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. Command-drag **AB** closer to the clock to keep the dropdown within reach.
 
-Each chat awaiting review also gets a project button with its provider’s icon. If several belong to the same project, the buttons are numbered from the oldest review. Hover for the full title or click to open that exact conversation.
+To make room for a desktop row or sidebar when switching between windows, use **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. Agent Bar fits ordinary front windows on the primary display. Apps with fixed window sizes may still cover the strip, in which case **AB** is available in the native menu bar.
 
-macOS can hide items when the menu bar fills up, particularly on a display with a camera housing. Command-drag **AB** or a counter nearer the clock to keep it in reach. All chats are also available from **AB**. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
+### Optional Queues and Cluster extensions
 
-## Run from a checkout
+In **AB → Settings → Optional extensions**, click **Connect** beside the view you want. Choose a local, mounted or synced ROTA collector folder. Queues needs `queue-progress.tsv`. Cluster needs `cluster-status.json`. Enable either independently. **Disconnect** removes its tab and indicators.
 
-Use Python 3.10 or later, Xcode Command Line Tools, and VS Code with the Claude Code or Codex extension. From the repository root, build the menu and install the bridge:
+Queue dependencies and per-node allocations also use the scheduler paths recorded in the snapshots. To adjust queues, hosts or the pool from the dropdown, install and configure the ROTA command for the same pool on the Mac. Agent Bar reads its available controls when you click **Adjust**. The [ROTA section of the guide](../docs/guide.md#the-rota-job-scheduler-optional) describes the scheduler data.
+
+### Install from a checkout
+
+Use Python 3.10 or later, Xcode Command Line Tools, and VS Code with the Claude Code or Codex extension. From the repository root:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
-mkdir -p build
-xcrun swiftc macos/*.swift -o build/AgentBar
 "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension \
   "$(.venv/bin/python -c 'from agent_bar.bridge import build; print(build())')"
+.venv/bin/python macos/build_app.py .venv/bin/python "$HOME/Applications/Agent Bar.app"
+open "$HOME/Applications/Agent Bar.app"
 ```
 
-Run **Developer: Reload Window** in any existing test window. Codex reports completed turns through its session files. For Claude’s turn events, install its hooks with the checkout’s interpreter before starting a test conversation:
+The application starts its collector at launch. Keep the Python environment at the path used to build the app. For an update, quit the app from **AB → Settings**, build into an empty destination and replace the previous bundle. macOS may ask for Accessibility access again after a local rebuild.
+
+Run **Developer: Reload Window** in each existing VS Code window. Codex records completed turns in its session files. For Claude turn events, install its hooks before starting a conversation:
 
 ```sh
 .venv/bin/python -c 'from agent_bar import hooks; hooks.install("claude")'
 ```
 
-Start `.venv/bin/agent-bar serve` in one terminal. In a second terminal, run `build/AgentBar "$PWD/.venv/bin/python"` from the repository root.
+For a quick check, finish a turn in a background VS Code window and click its project button. The correct chat should come forward and its review should clear. When several windows share a workspace, VS Code may ask you to allow an Agent Bar link.
 
-Open two VS Code windows with a different conversation in each. Finish a turn in the background window and click its project button. Check that the window comes forward, the correct conversation is selected, and its review clears. If the view changed during the click, Agent Bar keeps the review pending.
-
-Choose **Quit Agent Bar** to close the menu and press Ctrl-C in the collector terminal to stop it. To remove the Claude hooks, run `.venv/bin/python -c 'from agent_bar import hooks; hooks.remove("claude")'` before removing the checkout. The bridge can be uninstalled from VS Code’s Extensions view.
+To uninstall, quit Agent Bar, remove its VS Code extension, and run `.venv/bin/python -c 'from agent_bar import hooks; hooks.remove("claude")'` before removing the app and its Python environment.

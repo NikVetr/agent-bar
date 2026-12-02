@@ -26,11 +26,14 @@ def main():
     workflows.add_argument('--ids', nargs='+', help='limit to these monitor queue IDs')
     hosts = subs.add_parser('node', help="a cluster node's job slots by project and queue, its state and recent events")
     hosts.add_argument('host')
+    hosts.add_argument('--source', help='folder containing the ROTA collector snapshots')
     nav = subs.add_parser('navigate')
     nav.add_argument('key'); nav.add_argument('window')
     nav.add_argument('--input', action='store_true', help="also put the cursor in a Claude chat's input box")
     focus = subs.add_parser('focus', help='on macOS, bring a VS Code chat forward and mark its displayed alerts seen')
     focus.add_argument('key'); focus.add_argument('window'); focus.add_argument('cutoff', type=float)
+    window = subs.add_parser('focus-window', help='bring an open macOS VS Code window forward')
+    window.add_argument('window')
     go = subs.add_parser('continue', help='have an open VS Code chat a usage limit stopped go on')
     go.add_argument('key')
     ack = subs.add_parser('ack')
@@ -112,7 +115,7 @@ def main():
     name = args.pop('command')
     if name == 'node':
         from .cluster import node
-        try: result = node(args['host'])
+        try: result = node(args['host'], rota=args['source'])
         except (OSError, ValueError, KeyError, TypeError) as error: result = {'ok': False, 'error': str(error)}
         print(json.dumps(result, ensure_ascii=False))
         sys.exit(0 if result['ok'] else 1)
@@ -204,7 +207,7 @@ def main():
     command = {'op': 'snapshot' if name in ['status', 'queues', 'git'] else name, **args}
     try:
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(60 if name == 'queue-dependencies' else 25 if name == 'focus' else 12)
+            client.settimeout(60 if name == 'queue-dependencies' else 25 if name in ('focus', 'focus-window', 'show-scm') else 12)
             client.connect(str(ROOT / 'service.sock'))
             client.sendall((json.dumps(command, ensure_ascii=False, separators=(',', ':')) + '\n').encode())
             with client.makefile('r') as stream:
