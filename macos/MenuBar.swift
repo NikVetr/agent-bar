@@ -5,13 +5,34 @@ struct Chat: Decodable {
     struct Target: Decodable { let kind: String }
     let target: Target?
     let unread_at: [String: Double]
+    struct Limit: Decodable {}
+    let limited: Limit?
+    let queue_counts: Snapshot.QueueCount?
+    static let defaultReasons = ["Reply finished","Turn failed","Input needed","Approval needed","Queues finished"]
+    static let reviewReasons = defaultReasons + ["Usage limit"]
+    func reviewTimes(for reasons: Set<String>) -> [String: Double] {
+        unread_at.filter { reasons.contains($0.key == "Turn failed" && limited != nil ? "Usage limit" : $0.key) }
+    }
     var canOpen: Bool { ["tab", "codex-editor", "codex-sidebar"].contains(target?.kind ?? "") }
     var label: String { "\(project) · \(title)" }
 }
 
 struct Snapshot: Decodable {
     let updated, cutoff: Double
-    let rows: [Chat]
+    @propertyWrapper struct ChatRows: Decodable {
+        let wrappedValue: [Chat]
+        let projectedValue: Int
+        init(from decoder: Decoder) throws {
+            var list = try decoder.unkeyedContainer(), valid = [Chat](), skipped = 0
+            while !list.isAtEnd {
+                let row = try list.superDecoder()
+                if let chat = try? Chat(from: row) { valid.append(chat) } else { skipped += 1 }
+            }
+            wrappedValue = valid
+            projectedValue = skipped
+        }
+    }
+    @ChatRows var rows: [Chat]
     struct Counts: Decodable { let working, waiting, done, queues: Int? }
     let counts: Counts?
     let usage: [String: Quota]?
@@ -58,8 +79,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     init(python: URL, file: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/state/agent-bar/snapshot.json"), settings: UserDefaults = .standard,
+        settingsFile: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/agent-bar/settings.json"),
         clusterFile: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota/cluster-status.json")) {
         self.clusterFile = settings.string(forKey: "clusterPath").map { URL(fileURLWithPath: $0) } ?? clusterFile
+        self.settingsFile = settingsFile
         self.settings = settings
         self.python = python
         self.file = file
@@ -116,9 +139,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func createDesktopRow() {
         let row = DesktopRow(edge: edge)
         row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
-        row.selected = { [weak self] id, button in
+        row.selected = { [weak self] id, button, secondary in
             guard let self else { return }
-            if let selection = self.destinations[id] { self.open(selection) }
+            if let selection = self.destinations[id] { self.open(selection, markReviewed: secondary && self.shortcuts[id] != nil) }
             else if id == "menu" || self.indicators.contains(where: { $0.control.id == id }) {
                 self.showPanel(id, anchor: button)
             } else if let menu = self.menuForControl(id) {
@@ -140,21 +163,29 @@ final class MenuBar: NSObject, NSMenuDelegate {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
             return
         }
-        showPanel(sender.identifier?.rawValue ?? "menu", anchor: sender)
+        if sender === main.button, let row = desktopRow, row.covered, row.isVisible {
+            showPanel("menu", anchor: row.menuButton)
+        } else { showPanel(sender.identifier?.rawValue ?? "menu", anchor: sender) }
     }
 
-    private var settingsFile: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/agent-bar/settings.json") }
+    private let settingsFile: URL
+    private var collectorSettings: [String:Any] {
+        (try? Data(contentsOf: settingsFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } ?? [:]
+    }
 
     var queueSource: URL {
-        let saved = (try? Data(contentsOf: settingsFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] }
-        if let path = saved?["queueSnapshot"] as? String { return URL(fileURLWithPath: path) }
+        if let path = collectorSettings["queueSnapshot"] as? String { return URL(fileURLWithPath: path) }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota/queue-progress.tsv")
     }
 
     func panelSettings() -> [String:Any] {
-        let collector = (try? Data(contentsOf: settingsFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } ?? [:]
+        let collector = collectorSettings
+        let reasons = collector["quickReasons"] as? [String]
         return ["position":edge.rawValue, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
-                "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector]
+                "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector,
+                "reviewEvents":Chat.reviewReasons, "quickReasons":reasons ?? Chat.defaultReasons,
+                "display":desktopRow?.screen?.localizedName ?? NSScreen.screens.first?.localizedName ?? "Main display",
+                "overlap":desktopRow?.covered ?? false, "skippedChats":snapshot?.$rows ?? 0]
     }
 
     func saveCollectorSettings(_ update: [String:Any]) throws {
@@ -212,7 +243,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     private func updateNativeVisibility() {
         let items = desktopRow == nil
-        let showMain = items || desktopRow?.covered == true
+        let showMain = items || (desktopRow?.covered == true && desktopRow?.presenting == false)
         if nativeVisibility?.main != showMain { main.isVisible = showMain }
         if nativeVisibility?.items != items {
             for item in providerItems.values { item.isVisible = items }
@@ -239,7 +270,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     func setPosition(_ position: BarPosition) {
-        desktopRow?.orderOut(nil)
+        desktopRow?.retire()
         desktopRow = nil
         settings.set(position.rawValue, forKey: "barPosition")
         settings.set(position != .menu, forKey: "showDesktopRow")
@@ -287,9 +318,18 @@ final class MenuBar: NSObject, NSMenuDelegate {
         panel?.refreshIfOpen()
         let rows = snapshot?.rows ?? []
         var seen = Set<String>()
-        let ready = rows.filter { $0.canOpen && !$0.unread_at.isEmpty }.sorted {
-            ($0.unread_at.values.min()!, $0.key, $0.window) < ($1.unread_at.values.min()!, $1.key, $1.window)
-        }.filter { seen.insert($0.key).inserted }
+        let savedReasons = collectorSettings["quickReasons"] as? [String]
+        var enabledReasons = Set(savedReasons ?? Chat.defaultReasons)
+        if !queuesEnabled { enabledReasons.remove("Queues finished") }
+        let eligible = rows.compactMap { chat -> (chat: Chat, since: Double, onlyQueues: Bool)? in
+            guard chat.canOpen else { return nil }
+            let events = chat.reviewTimes(for: enabledReasons)
+            guard let oldest = events.values.min() else { return nil }
+            return (chat, oldest, events.count == 1 && events["Queues finished"] != nil)
+        }.sorted { ($0.since, $0.chat.key, $0.chat.window) < ($1.since, $1.chat.key, $1.chat.window) }
+        let reviews = eligible.filter { seen.insert($0.chat.key).inserted }
+        let onlyQueues = Set(reviews.filter { $0.onlyQueues }.map { $0.chat.key })
+        let ready = reviews.map { $0.chat }
         for (provider, name) in providers {
             guard let item = providerItems[provider], let button = item.button else { continue }
             let open = Set(rows.filter { $0.provider == provider }.map(\.key)).count
@@ -334,13 +374,21 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 item.button?.imagePosition = .imageLeading
                 item.button?.target = self
                 item.button?.action = #selector(openShortcut(_:))
+                item.button?.sendAction(on: [.leftMouseUp,.rightMouseUp,.otherMouseUp])
             }
             ordinal[chat.project, default: 0] += 1
             let project = chat.project.count > 9 ? String(chat.project.prefix(8)) + "…" : chat.project
             let number = totals[chat.project] == 1 ? "" : " \(ordinal[chat.project]!)"
             let name = chat.provider == "claude" ? "Claude" : "Codex"
-            item.button?.title = project + number
-            item.button?.toolTip = "\(name) · \(chat.label)"
+            let queueOnly = onlyQueues.contains(chat.key)
+            let counts = chat.queue_counts ?? snapshot?.queue_counts?[chat.project]
+            let suffix = queueOnly ? counts.map { " Q \($0.done)/\($0.total)" } ?? " Q" : ""
+            item.button?.title = project + number + suffix
+            item.button?.wantsLayer = true
+            item.button?.layer?.borderWidth = queueOnly ? 1 : 0
+            item.button?.layer?.borderColor = NSColor.secondaryLabelColor.cgColor
+            item.button?.layer?.cornerRadius = 5
+            item.button?.toolTip = "\(name) · \(chat.label)" + (queueOnly ? " · Queues finished" : "") + " · Right-click to mark reviewed"
             item.button?.setAccessibilityLabel("Open \(name) chat: \(chat.label)")
             if let data = snapshot { destinations[chat.key] = Selection(chat: chat, cutoff: data.cutoff) }
         }
@@ -371,7 +419,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             }
             let reviews = ready.compactMap { chat -> DesktopRow.Control? in
                 guard let b = shortcuts[chat.key]?.item.button else { return nil }
-                return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider)
+                return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider, queueOnly: onlyQueues.contains(chat.key))
             }
             row.update(reviews: reviews, counters: counters + indicators.map(\.control), status: snapshot == nil ? reason : "", icons: icons)
         }
@@ -428,15 +476,20 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     @objc func openShortcut(_ sender: NSStatusBarButton) {
-        if let id = sender.identifier?.rawValue, let selection = destinations[id] { open(selection) }
+        if let id = sender.identifier?.rawValue, let selection = destinations[id] {
+            let event = NSApp.currentEvent
+            let secondary = event?.type == .rightMouseUp || (event?.type == .otherMouseUp && event?.buttonNumber == 2) || event?.modifierFlags.contains(.control) == true
+            open(selection, markReviewed: secondary && shortcuts[id] != nil)
+        }
     }
 
-    func open(_ selection: Selection) {
+    func open(_ selection: Selection, markReviewed: Bool = false) {
         guard !opening else { return }
         opening = true
         let task = Process(), output = Pipe()
         task.executableURL = python
-        task.arguments = ["-m", "agent_bar", "focus", selection.chat.key, selection.chat.window, String(selection.cutoff)]
+        let action = markReviewed ? ["ack",selection.chat.key] : ["focus",selection.chat.key,selection.chat.window]
+        task.arguments = ["-m","agent_bar"] + action + [String(selection.cutoff)]
         task.standardOutput = output
         task.terminationHandler = { process in
             let bytes = output.fileHandleForReading.readDataToEndOfFile()
@@ -455,7 +508,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Could not open chat"
+        alert.messageText = "Chat action failed"
         alert.informativeText = message
         alert.runModal()
     }

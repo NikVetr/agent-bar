@@ -4,7 +4,7 @@ The service turns evidence from hooks, open windows and session files into a sna
 The Python service and CLI, provider hooks, VS Code bridge and panel share owner-only state in
 `~/.local/state/agent-bar`. Process discovery depends on Linux, and native window lookup depends on X11.
 
-On macOS, AppKit places the controls in the native menu bar or along one edge of the primary display. A desktop strip sits behind the front document. With Accessibility access, it can fit the front window into the remaining work area. The native **AB** button provides access while a document covers the strip.
+On macOS, AppKit places the controls in the native menu bar or along one edge of the primary display. A desktop strip normally sits behind the front document and comes forward while its popover is open. A compact edge handle reveals an obstructed strip. With Accessibility access, a background worker can fit a newly focused or maximized window into the remaining work area.
 
 A bundled WebKit popover reads the collector snapshots and runs the same local CLI actions as the Linux panel. Queues and Cluster each connect to a user-selected ROTA collector folder. The optional `rota control` command describes scheduler controls and checks the expected pool and previous value on each change. Clicking a chat brings its VS Code window forward by opening the
 window’s local folder or workspace file. If several windows share the path, or the workspace has no local path,

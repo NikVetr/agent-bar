@@ -2,9 +2,11 @@
 
 Open **Agent Bar.app** and click **AB**. The dropdown has Chats, Git, Messages, Tickets, History, Quota and Info. The Claude and Codex buttons show how many of each provider’s open VS Code chats need review. Click a counter to open its oldest review, or a project button to go straight to that conversation. Click a weekly quota, activity, message or ticket count to open its view.
 
-**AB → Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows and use the current desktop picture for their background. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. Command-drag **AB** closer to the clock to keep the dropdown within reach.
+**AB → Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Selecting an edge moves Settings there and shows the controls immediately. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows and use the current desktop picture for their background. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. Command-drag **AB** closer to the clock to keep the dropdown within reach.
 
-To make room for a desktop row or sidebar when switching between windows, use **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. Agent Bar fits ordinary front windows on the primary display. Apps with fixed window sizes may still cover the strip, in which case **AB** is available in the native menu bar.
+To make room for a desktop row or sidebar when switching between windows, use **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. Agent Bar fits an ordinary window when it comes forward or maximizes. You can still move it by hand. If a window covers the strip, click the small colored handle at that edge to reveal the controls. **AB** in the native menu bar also opens them.
+
+Under **Settings → Review buttons**, choose which events get a shortcut. A quota stop counts as a usage limit. When finished queues are the only selected reason, the shortcut has an outline and a queue count. Right-click a project shortcut to mark its chat reviewed.
 
 ### Optional Queues and Cluster extensions
 

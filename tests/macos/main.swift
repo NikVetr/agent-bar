@@ -31,7 +31,7 @@ app.setActivationPolicy(.accessory)
 let preferences = UserDefaults(suiteName: UUID().uuidString)!
 preferences.set(false, forKey: "fitWindowsBelowRow")
 preferences.set(true, forKey: "queuesExtension")
-let bar = MenuBar(python: command, file: file, settings: preferences, clusterFile: temp.appendingPathComponent("cluster.json"))
+let bar = MenuBar(python: command, file: file, settings: preferences, settingsFile: temp.appendingPathComponent("settings.json"), clusterFile: temp.appendingPathComponent("cluster.json"))
 precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
 precondition(bar.main.button?.title == "AB")
 precondition(bar.providerItems["codex"]?.button?.title == "2/2")
@@ -167,7 +167,36 @@ func waitFor(_ check: String, _ expected: String) {
 waitFor("document.querySelector('nav button')?.textContent", "Chats")
 waitFor("document.querySelector('nav')?.textContent.includes('Queues') && !document.querySelector('nav')?.textContent.includes('Cluster') ? 'ok' : ''", "ok")
 _ = evaluate("document.getElementById('prefs').click()")
-waitFor("document.querySelector('select[aria-label=\"Bar position\"]')?.value", "top")
-_ = evaluate("let position = document.querySelector('select[aria-label=\"Bar position\"]'); position.value = 'right'; position.dispatchEvent(new Event('change')); 'ok'")
-precondition(bar.position == .right)
+waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "top")
+_ = evaluate("document.querySelector('[data-position=top]').click()")
+waitFor("document.querySelector('[data-position=top][aria-pressed=true]')?.textContent", "Top row")
+_ = evaluate("document.querySelector('[data-position=right]').click()")
+waitFor("document.querySelector('[data-position=right][aria-pressed=true]')?.textContent", "Right")
+precondition(bar.position == .right && bar.desktopRow?.presenting == true)
 print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")
+
+// A malformed entry must not hide a healthy chat. A limit counts as its own
+// event; a queues-only button shows the count and can be cleared without focusing.
+var fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String:Any]
+var chats = fixture["rows"] as! [[String:Any]]
+chats[0]["limited"] = ["at":now]
+chats[0]["unread_at"] = ["Turn failed":now]
+chats[1]["unread_at"] = ["Queues finished":now]
+chats[1]["queue_counts"] = ["done":2, "total":3]
+fixture["rows"] = chats + [["title":"Incomplete"]]
+fixture["updated"] = Date().timeIntervalSince1970
+try JSONSerialization.data(withJSONObject: fixture).write(to: file, options: .atomic)
+bar.refresh()
+precondition(bar.snapshot?.$rows == 1 && bar.snapshot?.rows.count == 3)
+precondition(bar.shortcuts["first"] == nil && bar.shortcuts["older"]?.item.button?.title.contains("Q 2/3") == true)
+let queueSelection = bar.destinations["older"]!
+bar.open(queueSelection, markReviewed: true)
+let deadline = Date().addingTimeInterval(4)
+while bar.opening && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+let acknowledged = try String(contentsOf: args, encoding: .utf8).split(separator:"\n").map(String.init)
+precondition(acknowledged == ["-m","agent_bar","ack","older",String(now)])
+try bar.saveCollectorSettings(["quickReasons":["Usage limit"]])
+bar.modified = nil
+bar.refresh()
+precondition(Set(bar.shortcuts.keys) == ["first"])
+print("Isolated snapshot errors, review preferences, queue-only buttons and acknowledgement passed")

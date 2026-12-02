@@ -6,10 +6,13 @@ final class DesktopRow: NSPanel {
         let id, title, help: String
         var provider: String?
         var symbol: String?
+        var queueOnly = false
     }
 
     let stack = NSStackView()
     private let spacer = NSView()
+    private var handle: NSPanel?
+    private var canReveal = false
     let placement = WindowPlacement()
     private let backdrop = RowBackground()
     private(set) var covered = true
@@ -18,7 +21,15 @@ final class DesktopRow: NSPanel {
     private var counters: [Control] = []
     private var icons: [String: NSImage] = [:]
     private var lastLength: CGFloat = -1
-    var selected: ((String, NSButton) -> Void)?
+    var selected: ((String, NSButton, Bool) -> Void)?
+    private(set) var presenting = false
+    private(set) lazy var menuButton = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
+    func presentControls(_ visible: Bool) {
+        presenting = visible
+        level = visible ? .floating : .normal
+        if visible { orderFrontRegardless() }
+        placeOnDesktop()
+    }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -54,6 +65,48 @@ final class DesktopRow: NSPanel {
         setAccessibilityLabel("Agent Bar controls")
     }
 
+    /// Only the small handle floats over an obstructing document while the dropdown is closed.
+    private func updateHandle() {
+        guard covered, canReveal, !presenting, isVisible else { handle?.orderOut(nil); return }
+        if handle == nil {
+            let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = .floating
+            panel.hidesOnDeactivate = false
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenNone,.ignoresCycle]
+            let grip = NSButton(title: "", target: self, action: #selector(reveal))
+            grip.isBordered = false
+            grip.wantsLayer = true
+            grip.layer?.cornerRadius = 3
+            grip.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+            grip.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+            grip.layer?.borderWidth = 1
+            grip.toolTip = "Show Agent Bar"
+            grip.setAccessibilityLabel("Show Agent Bar")
+            panel.contentView = grip
+            handle = panel
+        }
+        var rect = NSRect(x: frame.midX-22, y: frame.maxY-6, width: 44, height: 6)
+        switch edge {
+        case .bottom: rect.origin.y = frame.minY
+        case .left, .right:
+            rect = NSRect(x: edge == .left ? frame.minX : frame.maxX-6, y: frame.midY-22, width: 6, height: 44)
+        default: break
+        }
+        if handle?.frame != rect { handle?.setFrame(rect, display: true) }
+        if handle?.isVisible != true { handle?.orderFrontRegardless() }
+    }
+
+    @objc private func reveal() { selected?("menu", menuButton, false) }
+
+    func retire() {
+        placement.reset()
+        handle?.orderOut(nil)
+        orderOut(nil)
+    }
+
     func update(reviews: [Control], counters: [Control], status: String, icons: [String: NSImage]) {
         guard self.reviews != reviews || self.counters != counters || activity.stringValue != status else { return }
         self.reviews = reviews
@@ -67,6 +120,15 @@ final class DesktopRow: NSPanel {
         let button = NSButton(title: control.title, target: self, action: #selector(choose(_:)))
         button.identifier = NSUserInterfaceItemIdentifier(control.id)
         button.isBordered = false
+        if reviews.contains(where: { $0.id == control.id }) {
+            button.sendAction(on: [.leftMouseUp,.rightMouseUp,.otherMouseUp])
+        }
+        if control.queueOnly {
+            button.wantsLayer = true
+            button.layer?.borderColor = NSColor.secondaryLabelColor.cgColor
+            button.layer?.borderWidth = 1
+            button.layer?.cornerRadius = 5
+        }
         button.font = .systemFont(ofSize: 13, weight: .medium)
         button.toolTip = control.help
         button.setAccessibilityLabel(control.help)
@@ -82,13 +144,13 @@ final class DesktopRow: NSPanel {
     }
 
     private func layoutControls() {
-        for view in stack.arrangedSubviews {
+        for view in stack.arrangedSubviews where view !== menuButton {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        let main = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
+        let main = menuButton
         let providers = counters.map(button)
-        stack.addArrangedSubview(main)
+        if main.superview == nil { stack.addArrangedSubview(main) }
         var remaining = (edge.vertical ? frame.height : frame.width) - 24 - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
         let showStatus = remaining > activity.fittingSize.width + 100 && !activity.stringValue.isEmpty
         if showStatus { remaining -= activity.fittingSize.width + stack.spacing }
@@ -105,10 +167,15 @@ final class DesktopRow: NSPanel {
     }
 
     @objc private func choose(_ sender: NSButton) {
-        if let key = sender.identifier?.rawValue { selected?(key, sender) }
+        guard let key = sender.identifier?.rawValue else { return }
+        let event = NSApp.currentEvent
+        let secondary = event?.type == .rightMouseUp || (event?.type == .otherMouseUp && event?.buttonNumber == 2) || event?.modifierFlags.contains(.control) == true
+        selected?(key, sender, secondary)
     }
 
     func placeOnDesktop() {
+        canReveal = false
+        defer { updateHandle() }
         covered = true
         guard let primary = NSScreen.screens.first else { orderOut(nil); return }
         let desktop = primary.visibleFrame
@@ -142,16 +209,23 @@ final class DesktopRow: NSPanel {
             let band = CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
             covered = !frame.intersection(band).isEmpty
             if frame.contains(screen) {
+                placement.reset()
                 if isVisible { orderOut(nil) }
                 return
             }
-            if covered, screen.contains(CGPoint(x: frame.midX, y: frame.midY)), let pid = w[kCGWindowOwnerPID as String] as? Int32 {
-                placement.fit(pid: pid, id: number, frame: frame, desktop: area)
+            canReveal = true
+            if screen.contains(CGPoint(x: frame.midX, y: frame.midY)), let pid = w[kCGWindowOwnerPID as String] as? Int32 {
+                let workspace = CGRect(x: desktop.minX, y: primary.frame.maxY - desktop.maxY, width: desktop.width, height: desktop.height)
+                placement.observe(pid: pid, id: number, frame: frame, available: area, workspace: workspace, covered: covered)
             } else { placement.reset() }
             document = number
             if rowFirst { break }
         }
         if document == nil { covered = false; placement.reset() }
+        if presenting {
+            if !isVisible { orderFrontRegardless() }
+            return
+        }
         if let document {
             order(.below, relativeTo: document)
         } else if !rowFirst {

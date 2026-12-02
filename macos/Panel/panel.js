@@ -175,19 +175,44 @@ async function load() {
             rpc('read', 'settings'),
         ]);
         if (token !== revision) return;
+        if (activeQuery !== query) notice();
+        if (Array.isArray(snap.rows))
+            snap.rows = snap.rows.filter(
+                (r) =>
+                    r &&
+                    typeof r.key === 'string' &&
+                    typeof r.window === 'string' &&
+                    typeof r.project === 'string' &&
+                    typeof r.title === 'string' &&
+                    typeof r.provider === 'string' &&
+                    typeof r.state === 'string',
+            );
         snapshot = snap;
+        body.dataset.view = current;
         settings = prefs;
         activeQuery = query;
-        $('summary').textContent = snap.error
-            ? 'Collector unavailable'
-            : Date.now() / 1000 - snap.updated > 25
-              ? 'Collector stopped updating'
-              : (snap.counts?.review ?? 0) +
-                ' need review · ' +
-                (snap.counts?.working ?? 0) +
-                ' working · ' +
-                (snap.counts?.waiting ?? 0) +
-                ' waiting';
+        const summary = $('summary');
+        summary.replaceChildren();
+        if (snap.error || Date.now() / 1000 - snap.updated > 25)
+            summary.textContent = snap.error ? 'Collector unavailable' : 'Collector stopped updating';
+        else
+            for (const [key, name] of [
+                ['review', 'need review'],
+                ['working', 'working'],
+                ['waiting', 'waiting'],
+            ]) {
+                const item = node('span', null, 'count');
+                item.dataset.state = key;
+                item.append(
+                    node('b', snap.counts?.[key] ?? 0),
+                    document.createTextNode(
+                        ' ' + (key === 'review' && snap.counts?.review === 1 ? 'needs review' : name),
+                    ),
+                );
+                summary.append(item);
+            }
+        if (prefs.skippedChats) summary.append(node('span', prefs.skippedChats + ' unreadable'));
+        $('prefs').setAttribute('aria-pressed', String(current === 'Settings'));
         tabs.replaceChildren(
             ...tabsFor(prefs).map((name) => {
                 const b = button(name, () => showTab(name));
@@ -259,6 +284,13 @@ function chatQuery() {
             },
         )
         .trim();
+    filters.provider = filters.provider?.toLowerCase();
+    if (filters.from && !['user', 'agent'].includes(filters.from))
+        throw Error('Use from:user or from:agent.');
+    for (const key of ['after', 'before']) {
+        if (filters[key] && dateLimit(filters[key]) == null)
+            throw Error(key + ': enter a date (YYYY-MM-DD) or an age such as 12h, 7d or 2w.');
+    }
     return { words, filters };
 }
 function searchArgs(filters, keys) {
@@ -267,45 +299,44 @@ function searchArgs(filters, keys) {
 function dateLimit(value) {
     if (!value) return null;
     const ago = /^(\d+)([hdw])$/.exec(value);
-    return ago
-        ? Date.now() / 1000 - Number(ago[1]) * { h: 3600, d: 86400, w: 604800 }[ago[2]]
-        : Date.parse(value + 'T00:00:00') / 1000;
+    if (ago) return Date.now() / 1000 - Number(ago[1]) * { h: 3600, d: 86400, w: 604800 }[ago[2]];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const date = new Date(value + 'T00:00:00');
+    const [, month, day] = value.split('-').map(Number);
+    return date.getMonth() + 1 === month && date.getDate() === day ? date.getTime() / 1000 : null;
 }
-function matchesChat(r, hit) {
-    const { words, filters } = chatQuery();
-    const folder = r.folder || r.roots?.[0] || r.project || '';
-    if (
-        filters.repo &&
-        !folder.toLowerCase().split('/').includes(filters.repo.toLowerCase()) &&
-        !folder.toLowerCase().startsWith(filters.repo.toLowerCase() + '/') &&
-        folder.toLowerCase() !== filters.repo.toLowerCase()
-    )
-        return false;
-    if (filters.provider && r.provider !== filters.provider) return false;
+function matchesChat(r, hit, lookup) {
+    const { words, filters } = lookup;
+    if (filters.provider && r.provider?.toLowerCase() !== filters.provider) return false;
     if (hit) return true;
-    const time = r.last || r.state_at || 0,
+    const last = r.last ?? r.state_at ?? 0,
         since = dateLimit(filters.after),
         before = dateLimit(filters.before);
-    if ((since != null && time < since) || (before != null && time >= before)) return false;
+    if ((since != null && last < since) || (before != null && (r.started ?? last) >= before)) return false;
+    const folders = r.folder ? [r.folder] : r.roots?.length ? r.roots : [r.project || ''];
+    const repo = filters.repo?.toLowerCase().replace(/\/$/, '');
+    if (
+        repo &&
+        !folders.some((f) => {
+            const path = f.toLowerCase();
+            return path === repo || path.startsWith(repo + '/') || path.split('/').includes(repo);
+        })
+    )
+        return false;
     return (
-        !filters.from &&
-        [r.title, r.project, folder, r.provider].some((v) =>
+        !(words && filters.from) &&
+        [r.title, r.project, r.provider, ...folders].some((v) =>
             String(v || '')
                 .toLowerCase()
                 .includes(words.toLowerCase()),
         )
     );
 }
-async function hits() {
-    if (!activeQuery) return [];
-    const { words, filters } = chatQuery();
+async function hits({ words, filters }) {
     if (!words) return [];
-    const args = [
-        'search-history',
-        words,
-        ...searchArgs(filters, ['from', 'provider', 'after', 'before', 'repo']),
-    ];
+    const args = ['search-history', ...searchArgs(filters, ['from', 'provider', 'after', 'before', 'repo'])];
     if (tab === 'History' && scope.value && !filters.repo) args.push('--repo', scope.value);
+    args.push('--', words);
     try {
         return (await cli(...args)).results || [];
     } catch (error) {
@@ -325,7 +356,6 @@ function snippet(actions, hit) {
     const navigate = async (message, occurrence) => {
         const args = [
             'search-history',
-            query,
             '--conversation',
             hit.key,
             '--message',
@@ -333,7 +363,7 @@ function snippet(actions, hit) {
             ...searchArgs(filters, ['from', 'after', 'before']),
         ];
         if (occurrence) args.push('--hit', occurrence);
-        const c = (await cli(...args)).context;
+        const c = (await cli(...args, '--', query)).context;
         if (!context) {
             context = node('div');
             actions.after(context);
@@ -366,20 +396,22 @@ function snippet(actions, hit) {
             context,
             'Open transcript',
             'transcript',
-            hit.key,
-            query,
             '--message',
             c.message,
             '--hit',
             c.hit,
             ...searchArgs(filters, ['from', 'after', 'before']),
+            '--',
+            hit.key,
+            query,
         );
     };
     actions.append(button('Context', () => navigate(1, 1)));
 }
 const views = {};
 views.Chats = async (parent, snap) => {
-    const matches = new Map((await hits()).map((h) => [h.key, h]));
+    const lookup = chatQuery();
+    const matches = new Map((await hits(lookup)).map((h) => [h.key, h]));
     if (!activeQuery) parent.append(button('VS Code windows', () => showTab('Windows')));
     const byProject = new Map();
     for (const r of snap.rows || []) {
@@ -388,13 +420,14 @@ views.Chats = async (parent, snap) => {
             (['working', 'waiting'].includes(scope.value) && r.state !== scope.value)
         )
             continue;
-        if (!matchesChat(r, matches.has(r.key))) continue;
+        if (!matchesChat(r, matches.has(r.key), lookup)) continue;
         if (!byProject.has(r.project)) byProject.set(r.project, section(parent, r.project));
         const a = row(
             byProject.get(r.project),
             r.title,
             r.provider + ' · ' + (r.unread?.join(', ') || r.state),
         );
+        a.parentElement.dataset.provider = r.provider;
         openChat(a, r);
         copy(a, r.title);
         if (r.unread?.length) action(a, 'Mark reviewed', 'ack', r.key, snap.cutoff);
@@ -442,18 +475,51 @@ views.Windows = async (parent, snap) => {
     parent.append(button('Saved chats', () => showTab('History')));
 };
 views.History = async (parent) => {
-    const history = await cache.get('history'),
-        matches = new Map((await hits()).map((h) => [h.key, h]));
-    for (const r of history) {
-        if ((scope.value && r.folder !== scope.value) || !matchesChat(r, matches.has(r.key))) continue;
+    const lookup = chatQuery(),
+        history = await cache.get('history');
+    const matches = new Map((await hits(lookup)).map((h) => [h.key, h]));
+    const openChats = new Map((snapshot.rows || []).filter((r) => r.target).map((r) => [r.key, r]));
+    const results = history.filter(
+        (r) => (!scope.value || scope.value === r.folder) && matchesChat(r, matches.has(r.key), lookup),
+    );
+    function drawChat(parent, r) {
         const a = row(parent, r.title, r.project + ' · ' + r.provider + ' · ' + fmtDate(r.last));
-        const open = snapshot.rows?.find((x) => x.key === r.key);
+        a.parentElement.dataset.provider = r.provider;
+        const open = openChats.get(r.key);
         if (open) openChat(a, open);
         else if (r.available) action(a, 'Resume', 'resume', r.key);
         action(a, 'Transcript', 'transcript', r.key);
         action(a, 'Export Markdown', 'export', r.key);
         action(a, 'Export HTML', 'export', r.key, '--format', 'html');
         if (matches.has(r.key)) snippet(a, matches.get(r.key));
+    }
+    function page(target, items, start = 0) {
+        const end = Math.min(start + 40, items.length);
+        for (const chat of items.slice(start, end)) drawChat(target, chat);
+        if (end < items.length) {
+            const more = button('Show more (' + (items.length - end) + ')', () => {
+                const container = more.parentNode;
+                more.remove();
+                page(container, items, end);
+            });
+            target.append(more);
+        }
+    }
+    if (activeQuery || scope.value) {
+        page(parent, results);
+        return;
+    }
+    const projects = new Map();
+    for (const chat of results) {
+        if (!projects.has(chat.folder)) projects.set(chat.folder, []);
+        projects.get(chat.folder).push(chat);
+    }
+    for (const [folder, items] of projects) {
+        const details = group(parent, (items[0].project || folder) + ' · ' + items.length);
+        details.firstElementChild.title = folder;
+        details.addEventListener('toggle', () => {
+            if (details.open && details.children.length === 1) page(details, items);
+        });
     }
 };
 views.Git = async (parent, snap) => {
@@ -812,41 +878,53 @@ views.Cluster = async (parent) => {
 };
 views.Settings = async (parent) => {
     const pos = section(parent, 'Placement');
-    pos.append(
-        select(
-            'Bar position',
-            [
-                ['menu', 'Native menu bar'],
-                ['top', 'Second row at top'],
-                ['left', 'Left sidebar'],
-                ['right', 'Right sidebar'],
-                ['bottom', 'Bottom, above the Dock'],
-            ],
-            settings.position,
-            async (value) => {
-                try {
-                    await rpc('position', value);
-                } catch (e) {
-                    notice(String(e));
-                }
-            },
-        ),
-    );
-    if (settings.position !== 'menu')
-        row(
-            pos,
-            'Window layout',
-            settings.trusted
-                ? settings.fit
-                    ? 'Make room in the front window'
-                    : 'Keep existing window sizes'
-                : 'Accessibility access allows Agent Bar to fit windows beside it.',
-        ).append(
-            button(settings.trusted ? 'Change' : 'Allow Accessibility…', async () => {
-                await rpc('fit');
-                await load();
-            }),
+    pos.append(node('p', settings.display || 'Main display', 'meta'));
+    const positions = node('div', null, 'placements');
+    positions.setAttribute('role', 'group');
+    positions.setAttribute('aria-label', 'Bar position');
+    for (const [value, label] of [
+        ['menu', 'Menu bar'],
+        ['top', 'Top row'],
+        ['left', 'Left'],
+        ['right', 'Right'],
+        ['bottom', 'Bottom'],
+    ]) {
+        const item = button(label, async () => {
+            await rpc('position', value);
+        });
+        const icon = node('span', null, 'placement-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        item.prepend(icon);
+        item.dataset.position = value;
+        item.setAttribute('aria-pressed', String(settings.position === value));
+        positions.append(item);
+    }
+    pos.append(positions);
+    if (settings.position !== 'menu') {
+        const hint =
+            settings.overlap && !settings.trusted
+                ? 'A window covers this edge. Allow Accessibility so Agent Bar can make room.'
+                : settings.overlap && !settings.fit
+                  ? 'A window covers this edge. Turn on window fitting to keep the bar visible.'
+                  : settings.overlap
+                    ? 'A window covers this edge. Click the edge handle to reveal the bar.'
+                    : settings.fit
+                      ? 'Fit front windows beside the bar.'
+                      : 'Keep existing window sizes.';
+        row(pos, 'Window layout', hint).append(
+            button(
+                settings.trusted
+                    ? settings.fit
+                        ? 'Turn off fitting'
+                        : 'Fit windows'
+                    : 'Allow Accessibility…',
+                async () => {
+                    await rpc('fit');
+                    await load();
+                },
+            ),
         );
+    }
     const ext = section(parent, 'Optional extensions');
     for (const [key, label] of [
         ['queues', 'Queues'],
@@ -864,6 +942,32 @@ views.Settings = async (parent) => {
             }),
         );
     }
+    if (settings.reviewEvents) {
+        const groupEl = group(parent, 'Review buttons');
+        const choices = node('div', null, 'review-choices');
+        groupEl.append(choices);
+        for (const reason of settings.reviewEvents) {
+            const label = node('label');
+            const check = node('input');
+            check.type = 'checkbox';
+            check.value = reason;
+            check.checked = settings.quickReasons.includes(reason);
+            check.onchange = async () => {
+                const values = Array.from(choices.querySelectorAll('input:checked'), (input) => input.value);
+                choices.inert = true;
+                try {
+                    await rpc('reviewEvents', ...values);
+                } catch (e) {
+                    check.checked = !check.checked;
+                    notice(String(e));
+                } finally {
+                    choices.inert = false;
+                }
+            };
+            label.append(check, document.createTextNode(reason));
+            choices.append(label);
+        }
+    }
     const integrations = section(parent, 'Collector settings');
     for (const [key, title, defaultOn] of [
         ['git', 'Git status', true],
@@ -875,12 +979,14 @@ views.Settings = async (parent) => {
         ['resumeClaude', 'Resume Claude after reset', false],
     ]) {
         const on = settings.collector[String(key)] ?? defaultOn;
-        row(integrations, title).append(
-            button(on ? 'On' : 'Off', async () => {
-                await rpc('setting', key, !on);
-                await load();
-            }),
-        );
+        const toggle = button('', async () => {
+            await rpc('setting', key, !on);
+            await load();
+        });
+        toggle.setAttribute('role', 'switch');
+        toggle.setAttribute('aria-label', String(title));
+        toggle.setAttribute('aria-checked', String(on));
+        row(integrations, title).append(toggle);
     }
     parent.append(button('Quit Agent Bar', () => rpc('quit')));
 };

@@ -1,14 +1,16 @@
 import AppKit
+import Darwin
 import WebKit
 
 /// The popover loads only bundled assets. User content reaches WebKit as JSON, never as JavaScript source.
-final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     let web: WKWebView
     private let assets: URL
     private weak var bar: MenuBar?
     private var tab = "Chats"
     private var loaded = false
+    private weak var presentedRow: DesktopRow?
 
     init(bar: MenuBar) {
         self.bar = bar
@@ -20,14 +22,20 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         super.init()
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "agentBar")
         web.navigationDelegate = self
+        web.underPageBackgroundColor = .clear
         let view = NSViewController()
         view.view = web
         popover.contentViewController = view
         popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
         web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets)
     }
 
     func show(_ tab: String, from button: NSView, edge: BarPosition) {
+        if popover.isShown { popover.close() }
+        presentedRow = button.window as? DesktopRow
+        presentedRow?.presentControls(true)
         self.tab = tab
         let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
         popover.contentSize = NSSize(width: min(690, size.width-40), height: min(620, size.height-60))
@@ -35,6 +43,11 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
         if loaded { selectTab() }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        presentedRow?.presentControls(false)
+        presentedRow = nil
     }
 
     func refreshIfOpen() {
@@ -72,9 +85,14 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 } else { replyHandler(nil,"Data source unavailable") }
             case "position":
                 guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }
-                popover.performClose(nil)
+                popover.close()
                 bar.setPosition(position)
-                replyHandler(true,nil)
+                if let row = bar.desktopRow, row.isVisible {
+                    show("Settings", from: row.menuButton, edge: position)
+                } else if let button = bar.main.button {
+                    show("Settings", from: button, edge: .menu)
+                }
+                replyHandler(bar.panelSettings(),nil)
             case "quit":
                 replyHandler(true,nil)
                 NSApp.terminate(nil)
@@ -83,6 +101,13 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 guard args.count == 3, ["queues","cluster"].contains(args[1]), ["connect","remove"].contains(args[2]) else { replyHandler(nil,"Unknown extension"); return }
                 try bar.configureExtension(args[1], connect: args[2] == "connect")
                 replyHandler(bar.panelSettings(),nil)
+            case "reviewEvents":
+                let reasons = Array(args.dropFirst())
+                guard Set(reasons).isSubset(of: Set(Chat.reviewReasons)) else { replyHandler(nil,"Unknown review event"); return }
+                try bar.saveCollectorSettings(["quickReasons":reasons])
+                bar.modified = nil
+                bar.refresh()
+                replyHandler(true,nil)
             case "setting":
                 guard args.count == 3, ["git","pullRequests","messages","claudeUsage","costs","resumeCodex","resumeClaude"].contains(args[1]), ["true","false"].contains(args[2]) else { replyHandler(nil,"Unknown setting"); return }
                 try bar.saveCollectorSettings([args[1]:args[2]=="true"]); replyHandler(true,nil)
@@ -147,11 +172,17 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/Applications/Visual Studio Code.app/Contents/Resources/app/bin:/opt/homebrew/bin:/usr/local/bin"
                 process.environment = env
                 process.standardOutput = output
-                if input != nil { process.standardInput = stdin }
+                if input != nil {
+                    // Only this writer needs EPIPE as an ordinary error. Child processes retain their signal policy.
+                    guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    process.standardInput = stdin
+                }
                 try process.run()
                 if let input {
+                    defer { try? stdin.fileHandleForWriting.close() }
                     try stdin.fileHandleForWriting.write(contentsOf: input)
-                    try stdin.fileHandleForWriting.close()
                 }
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
