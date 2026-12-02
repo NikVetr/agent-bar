@@ -10,11 +10,12 @@ let args = temp.appendingPathComponent("args")
 try "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"${0%/*}/args\"\n".write(to: command, atomically: true, encoding: .utf8)
 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
 let now = Date().timeIntervalSince1970
-func writeSnapshot(_ updated: Double, _ reviewed: Bool) throws {
-    let rows = [("codex", "first", 20), ("codex", "older", 10), ("claude", "other", 15)].map {
+func writeSnapshot(_ updated: Double, _ reviewed: Bool, empty: Bool = false) throws {
+    let chats = [("codex", "first", 20), ("codex", "older", 10), ("claude", "other", 15)]
+    let rows = (empty ? [] : chats).map {
         (provider, key, at) -> [String: Any] in
         ["key": key, "window": "window-" + key, "project": "Shared name", "title": key,
-         "state": "finished", "provider": provider, "unread_at": reviewed ? [:] : ["Reply finished": at]]
+         "state": "finished", "provider": provider, "target": ["kind": "tab"], "unread_at": reviewed ? [:] : ["Reply finished": at]]
     }
     let bytes = try JSONSerialization.data(withJSONObject: ["updated": updated, "cutoff": now, "rows": rows])
     try bytes.write(to: file, options: .atomic)
@@ -23,7 +24,10 @@ try writeSnapshot(now, false)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let bar = MenuBar(python: command, file: file)
-precondition(bar.shortcuts.count == 2)
+precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
+precondition(bar.main.button?.title == "AB")
+precondition(bar.providerItems["codex"]?.button?.title == "⌘ 2/2")
+precondition(Set(bar.shortcuts.values.compactMap { $0.item.button?.title }).count == 3)
 bar.menuNeedsUpdate(bar.menu)
 precondition(bar.menu.items.count == 5)
 func expectClick(_ key: String) throws {
@@ -36,16 +40,36 @@ func expectClick(_ key: String) throws {
     precondition(Double(lines[5]) == now)
     try FileManager.default.removeItem(at: args)
 }
-bar.shortcuts["codex"]!.button!.performClick(nil)
+bar.providerItems["codex"]!.button!.performClick(nil)
 try expectClick("older")
-bar.shortcuts["claude"]!.button!.performClick(nil)
+bar.providerItems["claude"]!.button!.performClick(nil)
 try expectClick("other")
+for key in ["first", "older", "other"] {
+    bar.shortcuts[key]!.item.button!.performClick(nil)
+    try expectClick(key)
+}
 bar.menu.performActionForItem(at: 0)
 try expectClick("first")
 try writeSnapshot(now, true)
 bar.refresh()
 precondition(bar.shortcuts.isEmpty)
+let codexMenu = bar.providerItems["codex"]!.menu!
+bar.menuNeedsUpdate(codexMenu)
+precondition(codexMenu.items.count == 2)
+codexMenu.performActionForItem(at: 1)
+try expectClick("older")
+try writeSnapshot(now, false, empty: true)
+bar.refresh()
+precondition(bar.providerItems["codex"]?.button?.title == "⌘ 0/0")
+bar.menuNeedsUpdate(codexMenu)
+precondition(codexMenu.items.first?.title == "No open Codex chats in VS Code")
 try writeSnapshot(now - 60, false)
 bar.refresh()
 precondition(bar.shortcuts.isEmpty && bar.snapshot == nil)
-print("AppKit menu, both direct-click shortcuts, review clearing, and stale status passed")
+precondition(bar.providerItems["codex"]?.button?.title == "⌘ ?")
+try writeSnapshot(now, false)
+bar.refresh()
+precondition(bar.providerItems["codex"]?.menu == nil)
+bar.providerItems["codex"]!.button!.performClick(nil)
+try expectClick("older")
+print("Persistent provider counters, per-chat clicks, idle menus, and stale status passed")

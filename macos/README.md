@@ -1,6 +1,10 @@
 # Agent Bar on macOS
 
-The main menu-bar icon lists open Claude Code and Codex conversations in VS Code. A smaller provider icon appears when a chat needs review. Hover to see the project and title, or click to open that provider’s oldest outstanding review. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
+Click **AB** on the right side of the menu bar to list open VS Code chats. The **✳** (Claude) and **⌘** (Codex) counters show chats needing review / chats open. Both stay visible at `0/0`. Click a counter to open its oldest review, or to list that provider’s chats when none need review.
+
+Each chat awaiting review also gets a project button. If several belong to the same project, the buttons are numbered from the oldest review. Hover for the full title or click to open that exact conversation.
+
+macOS can hide items when the menu bar fills up, particularly on a display with a camera housing. Command-drag **AB** or a counter nearer the clock to keep it in reach. All chats are also available from **AB**. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
 
 ## Run from a checkout
 
@@ -23,6 +27,6 @@ Run **Developer: Reload Window** in any existing test window. Codex reports comp
 
 Start `.venv/bin/agent-bar serve` in one terminal. In a second terminal, run `build/AgentBar "$PWD/.venv/bin/python"` from the repository root.
 
-Open two VS Code windows with a different conversation in each. Finish a turn in the background window and click its provider icon. Check that the window comes forward, the correct conversation is selected, and its review clears. If the view changed during the click, Agent Bar keeps the review pending.
+Open two VS Code windows with a different conversation in each. Finish a turn in the background window and click its project button. Check that the window comes forward, the correct conversation is selected, and its review clears. If the view changed during the click, Agent Bar keeps the review pending.
 
 Choose **Quit Agent Bar** to close the menu and press Ctrl-C in the collector terminal to stop it. To remove the Claude hooks, run `.venv/bin/python -c 'from agent_bar import hooks; hooks.remove("claude")'` before removing the checkout. The bridge can be uninstalled from VS Code’s Extensions view.
