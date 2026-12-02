@@ -4,7 +4,8 @@ The service turns evidence from hooks, open windows and session files into a sna
 The Python service and CLI, provider hooks, VS Code bridge and panel share owner-only state in
 `~/.local/state/agent-bar`. Process discovery depends on Linux, and native window lookup depends on X11.
 
-The macOS status menu reads the same snapshot. Clicking a chat brings its VS Code window forward by opening the
+The macOS status menu and second row share the snapshot and chat actions. The second row is an AppKit panel on
+the primary display, ordered immediately behind the front document window. Clicking a chat brings its VS Code window forward by opening the
 window’s local folder or workspace file. If several windows share the path, or the workspace has no local path,
 the service opens a window-specific VS Code link and waits for that window to report the click. In both cases,
 the bridge must confirm focus and select the chat before the service clears the reviews shown at click time.

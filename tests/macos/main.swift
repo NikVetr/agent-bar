@@ -23,7 +23,8 @@ func writeSnapshot(_ updated: Double, _ reviewed: Bool, empty: Bool = false) thr
 try writeSnapshot(now, false)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let bar = MenuBar(python: command, file: file)
+let preferences = UserDefaults(suiteName: UUID().uuidString)!
+let bar = MenuBar(python: command, file: file, settings: preferences)
 precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
 precondition(bar.main.button?.title == "AB")
 precondition(bar.providerItems["codex"]?.button?.title == "2/2")
@@ -46,7 +47,7 @@ for (provider, item) in bar.providerItems {
 }
 precondition(Set(bar.shortcuts.values.compactMap { $0.item.button?.title }).count == 3)
 bar.menuNeedsUpdate(bar.menu)
-precondition(bar.menu.items.count == 5)
+precondition(bar.menu.items.count == 6)
 func expectClick(_ key: String) throws {
     let deadline = Date().addingTimeInterval(4)
     while bar.opening && Date() < deadline {
@@ -65,6 +66,20 @@ for key in ["first", "older", "other"] {
     bar.shortcuts[key]!.item.button!.performClick(nil)
     try expectClick(key)
 }
+let stack = bar.desktopRow!.stack
+let controls = stack.arrangedSubviews.compactMap { $0 as? NSButton }
+bar.desktopRow!.contentView!.layoutSubtreeIfNeeded()
+precondition(stack.frame.width >= bar.desktopRow!.frame.width - 25)
+precondition(controls.allSatisfy { !$0.isHidden && $0.frame.width > 0 })
+precondition(controls.map { $0.identifier!.rawValue } == ["menu", "older", "other", "first", "claude", "codex"])
+controls.first { $0.identifier?.rawValue == "codex" }!.performClick(nil)
+try expectClick("older")
+controls.first { $0.identifier?.rawValue == "first" }!.performClick(nil)
+try expectClick("first")
+bar.toggleDesktopRow()
+precondition(bar.desktopRow == nil && !preferences.bool(forKey: "showDesktopRow"))
+bar.toggleDesktopRow()
+precondition(bar.desktopRow != nil && preferences.bool(forKey: "showDesktopRow"))
 bar.menu.performActionForItem(at: 0)
 try expectClick("first")
 try writeSnapshot(now, true)

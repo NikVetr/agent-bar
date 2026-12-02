@@ -12,6 +12,8 @@ struct Chat: Decodable {
 struct Snapshot: Decodable {
     let updated, cutoff: Double
     let rows: [Chat]
+    struct Counts: Decodable { let working, waiting: Int? }
+    let counts: Counts?
 }
 
 final class MenuBar: NSObject, NSMenuDelegate {
@@ -31,11 +33,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var providerMenus: [String: NSMenu] = [:]
     struct ReviewButton { let item: NSStatusItem; let slot: Int }
     var shortcuts: [String: ReviewButton] = [:]
+    var desktopRow: DesktopRow?
+    private let settings: UserDefaults
     var reason = "Waiting for Agent Bar"
     var opening = false
 
     init(python: URL, file: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".local/state/agent-bar/snapshot.json")) {
+        .appendingPathComponent(".local/state/agent-bar/snapshot.json"), settings: UserDefaults = .standard) {
+        self.settings = settings
         self.python = python
         self.file = file
         super.init()
@@ -57,6 +62,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
             providerItems[provider] = item
             providerMenus[provider] = list
         }
+        settings.register(defaults: ["showDesktopRow": true])
+        if settings.bool(forKey: "showDesktopRow") { createDesktopRow() }
         refresh()
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.4
@@ -84,7 +91,32 @@ final class MenuBar: NSObject, NSMenuDelegate {
         item.autosaveName = name
     }
 
+    private func createDesktopRow() {
+        let row = DesktopRow()
+        row.selected = { [weak self] id, button in
+            guard let self else { return }
+            if let selection = self.destinations[id] { self.open(selection) }
+            else if let menu = id == "menu" ? self.menu : self.providerMenus[id] {
+                menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY), in: button)
+            }
+        }
+        desktopRow = row
+    }
+
+    @objc func toggleDesktopRow() {
+        if let row = desktopRow {
+            row.orderOut(nil)
+            desktopRow = nil
+        } else {
+            createDesktopRow()
+            modified = nil
+            refresh()
+        }
+        settings.set(desktopRow != nil, forKey: "showDesktopRow")
+    }
+
     func refresh() {
+        desktopRow?.placeOnDesktop()
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             let date = attrs[.modificationDate] as? Date
@@ -136,7 +168,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
             if let shortcut = shortcuts.removeValue(forKey: key) { NSStatusBar.system.removeStatusItem(shortcut.item) }
             destinations.removeValue(forKey: key)
         }
-        guard let data = snapshot else { return }
         let totals = Dictionary(grouping: ready, by: \.project).mapValues(\.count)
         var ordinal: [String: Int] = [:]
         var usedSlots = Set(shortcuts.values.map(\.slot))
@@ -164,7 +195,19 @@ final class MenuBar: NSObject, NSMenuDelegate {
             item.button?.title = project + number
             item.button?.toolTip = "\(name) · \(chat.label)"
             item.button?.setAccessibilityLabel("Open \(name) chat: \(chat.label)")
-            destinations[chat.key] = Selection(chat: chat, cutoff: data.cutoff)
+            if let data = snapshot { destinations[chat.key] = Selection(chat: chat, cutoff: data.cutoff) }
+        }
+        if let row = desktopRow {
+            let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
+                guard let b = providerItems[provider]?.button else { return nil }
+                return DesktopRow.Control(id: provider, title: "\(name) \(b.title)", help: b.toolTip ?? name, provider: provider)
+            }
+            let reviews = ready.compactMap { chat -> DesktopRow.Control? in
+                guard let b = shortcuts[chat.key]?.item.button else { return nil }
+                return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider)
+            }
+            let status = snapshot?.counts.map { "\($0.working ?? 0) working  ·  \($0.waiting ?? 0) waiting" }
+            row.update(reviews: reviews, counters: counters, status: snapshot == nil ? reason : status ?? "", icons: icons)
         }
     }
 
@@ -186,6 +229,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
         }
         guard menu === self.menu else { return }
         menu.addItem(.separator())
+        let toggle = menu.addItem(withTitle: desktopRow == nil ? "Show second row" : "Hide second row",
+                                  action: #selector(toggleDesktopRow), keyEquivalent: "")
+        toggle.target = self
         menu.addItem(withTitle: "Quit Agent Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 

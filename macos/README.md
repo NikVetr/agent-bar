@@ -2,6 +2,8 @@
 
 Click **AB** on the right side of the menu bar to list open VS Code chats. The orange **✳** (Claude) and teal **⌘** (Codex) counters show chats needing review / chats open. Both stay visible at `0/0`. Click a counter to open its oldest review, or to list that provider’s chats when none need review.
 
+The primary display also has a translucent second row with provider counters, working and waiting counts, and one-click reviews. A window that reaches the menu bar takes precedence over the row. To see both, leave 28 points above the window (in Rectangle, use a 28-point top screen-edge gap for Maximize). Click **AB → Hide second row** to use just the native menu bar.
+
 Each chat awaiting review also gets a project button with its provider’s icon. If several belong to the same project, the buttons are numbered from the oldest review. Hover for the full title or click to open that exact conversation.
 
 macOS can hide items when the menu bar fills up, particularly on a display with a camera housing. Command-drag **AB** or a counter nearer the clock to keep it in reach. All chats are also available from **AB**. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
@@ -14,7 +16,7 @@ Use Python 3.10 or later, Xcode Command Line Tools, and VS Code with the Claude 
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 mkdir -p build
-xcrun swiftc macos/MenuBar.swift macos/main.swift -o build/AgentBar
+xcrun swiftc macos/*.swift -o build/AgentBar
 "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --install-extension \
   "$(.venv/bin/python -c 'from agent_bar.bridge import build; print(build())')"
 ```
