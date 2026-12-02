@@ -22,7 +22,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var snapshot: Snapshot?
     var modified: Date?
     var fileNumber: NSNumber?
-    let providers = [("claude", "Claude", "✳"), ("codex", "Codex", "⌘")]
+    let providers = [("claude", "Claude"), ("codex", "Codex")]
+    private let icons = [
+        "claude": providerIcon("✳\u{FE0E}", color: NSColor(srgbRed: 230/255, green: 161/255, blue: 135/255, alpha: 1)),
+        "codex": providerIcon("⌘", color: NSColor(srgbRed: 121/255, green: 207/255, blue: 191/255, alpha: 1))
+    ]
     var providerItems: [String: NSStatusItem] = [:]
     var providerMenus: [String: NSMenu] = [:]
     struct ReviewButton { let item: NSStatusItem; let slot: Int }
@@ -42,10 +46,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
         main.button?.toolTip = "Agent Bar · Open chats"
         main.menu = menu
         menu.delegate = self
-        for (provider, name, _) in providers {
+        for (provider, name) in providers {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             place(item, name: "AgentBar." + name, position: provider == "claude" ? 220 : 260)
             item.button?.identifier = NSUserInterfaceItemIdentifier(provider)
+            item.button?.image = icons[provider]
+            item.button?.imagePosition = .imageLeading
             let list = NSMenu(title: name)
             list.delegate = self
             providerItems[provider] = item
@@ -54,6 +60,21 @@ final class MenuBar: NSObject, NSMenuDelegate {
         refresh()
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.4
+    }
+
+    // Keep the provider's color when AppKit draws the button on either menu-bar appearance.
+    private static func providerIcon(_ symbol: String, color: NSColor) -> NSImage {
+        let icon = NSImage(size: NSSize(width: 16, height: 18), flipped: false) { bounds in
+            let glyph = NSAttributedString(string: symbol, attributes: [
+                .font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: color,
+                .strokeColor: color.shadow(withLevel: 0.55) ?? color, .strokeWidth: -3
+            ])
+            let size = glyph.size()
+            glyph.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
+            return true
+        }
+        icon.isTemplate = false
+        return icon
     }
 
     // A new item ordinarily starts at the far left of the status area, which can fall behind
@@ -91,12 +112,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let ready = rows.filter { $0.canOpen && !$0.unread_at.isEmpty }.sorted {
             ($0.unread_at.values.min()!, $0.key, $0.window) < ($1.unread_at.values.min()!, $1.key, $1.window)
         }.filter { seen.insert($0.key).inserted }
-        for (provider, name, symbol) in providers {
+        for (provider, name) in providers {
             guard let item = providerItems[provider], let button = item.button else { continue }
             let open = Set(rows.filter { $0.provider == provider }.map(\.key)).count
             let pending = ready.filter { $0.provider == provider }
             let count = snapshot == nil ? "?" : "\(pending.count)/\(open)"
-            button.title = "\(symbol) \(count)"
+            button.title = count
             button.setAccessibilityLabel("\(name), \(pending.count) need review, \(open) open")
             if let chat = pending.first, let data = snapshot {
                 item.menu = nil
@@ -131,6 +152,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 place(item, name: "AgentBar.Review.\(slot)", position: 310 + 55 * slot)
                 shortcuts[chat.key] = ReviewButton(item: item, slot: slot)
                 item.button?.identifier = NSUserInterfaceItemIdentifier(chat.key)
+                item.button?.image = icons[chat.provider]
+                item.button?.imagePosition = .imageLeading
                 item.button?.target = self
                 item.button?.action = #selector(openShortcut(_:))
             }

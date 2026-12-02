@@ -1,8 +1,8 @@
 # Agent Bar on macOS
 
-Click **AB** on the right side of the menu bar to list open VS Code chats. The **✳** (Claude) and **⌘** (Codex) counters show chats needing review / chats open. Both stay visible at `0/0`. Click a counter to open its oldest review, or to list that provider’s chats when none need review.
+Click **AB** on the right side of the menu bar to list open VS Code chats. The orange **✳** (Claude) and teal **⌘** (Codex) counters show chats needing review / chats open. Both stay visible at `0/0`. Click a counter to open its oldest review, or to list that provider’s chats when none need review.
 
-Each chat awaiting review also gets a project button. If several belong to the same project, the buttons are numbered from the oldest review. Hover for the full title or click to open that exact conversation.
+Each chat awaiting review also gets a project button with its provider’s icon. If several belong to the same project, the buttons are numbered from the oldest review. Hover for the full title or click to open that exact conversation.
 
 macOS can hide items when the menu bar fills up, particularly on a display with a camera housing. Command-drag **AB** or a counter nearer the clock to keep it in reach. All chats are also available from **AB**. For windows that share a workspace or have no local folder or workspace file, VS Code may ask you to allow an Agent Bar link.
 

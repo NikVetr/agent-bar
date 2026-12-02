@@ -26,7 +26,24 @@ app.setActivationPolicy(.accessory)
 let bar = MenuBar(python: command, file: file)
 precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
 precondition(bar.main.button?.title == "AB")
-precondition(bar.providerItems["codex"]?.button?.title == "⌘ 2/2")
+precondition(bar.providerItems["codex"]?.button?.title == "2/2")
+for (provider, item) in bar.providerItems {
+    let icon = item.button!.image!
+    precondition(!icon.isTemplate && item.button!.imagePosition == .imageLeading)
+    let bitmap = NSBitmapImageRep(data: icon.tiffRepresentation!)!
+    let hasProviderColor = (0..<bitmap.pixelsWide).contains { x in
+        (0..<bitmap.pixelsHigh).contains { y in
+            guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                  pixel.alphaComponent > 0.8 else { return false }
+            let redMinusGreen = pixel.redComponent - pixel.greenComponent
+            return provider == "claude" ? redMinusGreen > 0.15 : redMinusGreen < -0.15
+        }
+    }
+    precondition(hasProviderColor)
+    for row in bar.snapshot!.rows where row.provider == provider {
+        precondition(bar.shortcuts[row.key]?.item.button?.image === icon)
+    }
+}
 precondition(Set(bar.shortcuts.values.compactMap { $0.item.button?.title }).count == 3)
 bar.menuNeedsUpdate(bar.menu)
 precondition(bar.menu.items.count == 5)
@@ -60,13 +77,14 @@ codexMenu.performActionForItem(at: 1)
 try expectClick("older")
 try writeSnapshot(now, false, empty: true)
 bar.refresh()
-precondition(bar.providerItems["codex"]?.button?.title == "⌘ 0/0")
+precondition(bar.providerItems["codex"]?.button?.title == "0/0")
+precondition(bar.providerItems["codex"]?.button?.image != nil)
 bar.menuNeedsUpdate(codexMenu)
 precondition(codexMenu.items.first?.title == "No open Codex chats in VS Code")
 try writeSnapshot(now - 60, false)
 bar.refresh()
 precondition(bar.shortcuts.isEmpty && bar.snapshot == nil)
-precondition(bar.providerItems["codex"]?.button?.title == "⌘ ?")
+precondition(bar.providerItems["codex"]?.button?.title == "?")
 try writeSnapshot(now, false)
 bar.refresh()
 precondition(bar.providerItems["codex"]?.menu == nil)
