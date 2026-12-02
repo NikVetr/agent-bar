@@ -1,6 +1,36 @@
 // Exercise AppKit's actual menu and button actions without opening personal chats.
 import AppKit
 
+// Keep one ordinary window in another process above the strip. WindowServer then
+// reports whether the popover and handle are actually exposed on this display.
+if CommandLine.arguments.dropFirst().first == "--cover" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.finishLaunching()
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+    window.title = "Agent Bar placement test"
+    window.contentView = NSTextField(labelWithString: "Checking Agent Bar at each screen edge…")
+    window.setFrame(NSScreen.screens.first!.visibleFrame, display: true)
+    window.orderFrontRegardless()
+    FileHandle.standardOutput.write(Data("\(window.windowNumber)\n".utf8))
+    _ = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in app.terminate(nil) }
+    app.run()
+    exit(0)
+}
+
+// Exercise the exact request writer after a scheduler has already closed stdin.
+let broken = Pipe()
+try broken.fileHandleForReading.close()
+do {
+    try Panel.sendSchedulerInput(Data("{}".utf8), to: broken.fileHandleForWriting)
+    fatalError("A scheduler with closed stdin accepted the request")
+} catch {
+    let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+    let posix = (error as NSError).domain == NSPOSIXErrorDomain ? error as NSError : underlying
+    precondition(posix?.domain == NSPOSIXErrorDomain && posix?.code == Int(EPIPE), "Unexpected pipe error: \(error)")
+}
+print("Closed scheduler stdin reported a broken pipe; the app stayed alive")
+
 let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: temp) }
@@ -200,3 +230,58 @@ bar.modified = nil
 bar.refresh()
 precondition(Set(bar.shortcuts.keys) == ["first"])
 print("Isolated snapshot errors, review preferences, queue-only buttons and acknowledgement passed")
+
+func waitForWindow(_ label: String, _ ready: () -> Bool) {
+    let end = Date().addingTimeInterval(6)
+    while Date() < end {
+        if ready() { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+    }
+    fatalError(label)
+}
+
+func appearsAbove(_ front: Int, _ back: Int) -> Bool {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+    let ids = windows.compactMap { $0[kCGWindowNumber as String] as? Int }
+    guard let a = ids.firstIndex(of: front), let b = ids.firstIndex(of: back) else { return false }
+    return a < b
+}
+
+let cover = Process(), coverOutput = Pipe()
+cover.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+cover.arguments = ["--cover"]
+cover.standardOutput = coverOutput
+try cover.run()
+defer { if cover.isRunning { cover.terminate(); cover.waitUntilExit() } }
+let identifier = String(decoding: coverOutput.fileHandleForReading.availableData, as: UTF8.self)
+guard let coverID = Int(identifier.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+    fatalError("The covering test window did not report its window number")
+}
+for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
+    _ = evaluate("window.showTab('Settings'); 'ok'")
+    waitFor("document.querySelector('[data-position=\(edge.rawValue)]')?.dataset.position", edge.rawValue)
+    _ = evaluate("document.querySelector('[data-position=\(edge.rawValue)]').click(); 'ok'")
+    waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", edge.rawValue)
+    precondition(bar.position == edge)
+    if edge == .menu { precondition(bar.desktopRow == nil && bar.main.isVisible); break }
+    let strip = bar.desktopRow!
+    waitForWindow("Settings or its \(edge) strip is obscured") {
+        strip.frame == edge.bar(in: NSScreen.screens.first!.visibleFrame) && strip.presenting && appearsAbove(strip.windowNumber, coverID)
+            && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
+    }
+
+    // This navigation goes to our capture executable; it closes the real popover.
+    _ = evaluate("window.webkit.messageHandlers.agentBar.postMessage(['cli','focus-window','fixture']).catch(()=>{}); 'ok'")
+    waitForWindow("Closing Settings should expose the test document") { !strip.presenting && appearsAbove(coverID, strip.windowNumber) }
+    let handle = NSApp.windows.first { window in
+        window.isVisible && (window.contentView as? NSButton)?.toolTip == "Show Agent Bar" && window.frame.intersects(strip.frame)
+    }
+    guard let handle, let button = handle.contentView as? NSButton else { fatalError("Missing \(edge) handle") }
+    precondition(appearsAbove(handle.windowNumber, coverID))
+    button.performClick(nil)
+    waitForWindow("The \(edge) handle should reopen the dropdown") {
+        strip.presenting && appearsAbove(strip.windowNumber, coverID) && !handle.isVisible
+            && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
+    }
+}
+print("All edge handles reopened the dashboard above a covering window")

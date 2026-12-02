@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -46,4 +47,6 @@ let stop = NotificationCenter.default.addObserver(forName: NSApplication.willTer
     if let collector, collector.isRunning { collector.terminate() }
 }
 let bar = MenuBar(python: python)
+let layoutLog = Logger(subsystem: "dev.vetr.agent-bar.prototype", category: "placement")
+layoutLog.notice("Placement \(bar.position.rawValue, privacy: .public), fit windows \(bar.desktopRow?.placement.enabled == true), Accessibility \(AXIsProcessTrusted())")
 app.run()

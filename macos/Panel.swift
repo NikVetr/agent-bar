@@ -162,6 +162,15 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         } catch { replyHandler(nil,error.localizedDescription) }
     }
 
+    static func sendSchedulerInput(_ data: Data, to writer: FileHandle) throws {
+        defer { try? writer.close() }
+        // Scope EPIPE handling to this pipe. Other children retain their signal policy.
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        try writer.write(contentsOf: data)
+    }
+
     private func run(_ executable: URL, _ arguments: [String], input: Data? = nil, reply: @escaping (Any?, String?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -172,18 +181,9 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/Applications/Visual Studio Code.app/Contents/Resources/app/bin:/opt/homebrew/bin:/usr/local/bin"
                 process.environment = env
                 process.standardOutput = output
-                if input != nil {
-                    // Only this writer needs EPIPE as an ordinary error. Child processes retain their signal policy.
-                    guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                    }
-                    process.standardInput = stdin
-                }
+                if input != nil { process.standardInput = stdin }
                 try process.run()
-                if let input {
-                    defer { try? stdin.fileHandleForWriting.close() }
-                    try stdin.fileHandleForWriting.write(contentsOf: input)
-                }
+                if let input { try Self.sendSchedulerInput(input, to: stdin.fileHandleForWriting) }
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 guard let json = try? JSONSerialization.jsonObject(with: data) else {
