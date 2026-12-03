@@ -169,9 +169,13 @@ final class DesktopRow: NSPanel {
             CGRect(x: r.minX, y: primary.frame.maxY-r.maxY, width: r.width, height: r.height)
         }
         let band = quartz(rect)
+        let screenFrame = quartz(primary.frame)
+        let available = quartz(edge.remaining(desktop))
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
         var firstDocument = true
+        var overlapsEdge = false
+        var candidates: [WindowPlacement.Observation] = []
         for window in onScreenWindows() {
             guard let layer = window[kCGWindowLayer as String] as? Int, (0..<dockLevel).contains(layer),
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -180,22 +184,19 @@ final class DesktopRow: NSPanel {
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
                   frame.width > 1, frame.height > 1 else { continue }
-            guard frame.intersects(quartz(primary.frame)) else { continue }
+            guard frame.intersects(screenFrame) else { continue }
             let overlap = frame.intersection(band)
-            guard !overlap.isEmpty else {
-                if layer == 0 { firstDocument = false }
-                continue
+            if !overlap.isEmpty {
+                overlapsEdge = true
+                if layer == 0, screenFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                    candidates.append(.init(pid: pid, id: id, frame: frame, area: available,
+                                            point: CGPoint(x: overlap.midX, y: overlap.midY), frontDocument: firstDocument))
+                }
             }
-
-            // WindowServer lists windows front to back. This is the first one exposed at the edge.
-            useMenuBar(true)
-            if layer == 0, AXIsProcessTrusted(), quartz(primary.frame).contains(CGPoint(x: frame.midX, y: frame.midY)) {
-                placement.observe(pid: pid, id: id, frame: frame, available: quartz(edge.remaining(desktop)),
-                                  at: CGPoint(x: overlap.midX, y: overlap.midY), frontDocument: firstDocument)
-            } else { placement.reset() }
-            return
+            if layer == 0 { firstDocument = false }
         }
-        placement.reset()
-        useMenuBar(false)
+        useMenuBar(overlapsEdge)
+        if !candidates.isEmpty, AXIsProcessTrusted() { placement.observe(candidates) }
+        else { placement.reset() }
     }
 }

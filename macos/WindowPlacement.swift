@@ -1,20 +1,35 @@
 import AppKit
 import ApplicationServices
 
-/// Main-thread observations decide when to fit. Slow replies from another app run on a serial queue.
+/// Fit each app's windows front to back, without waiting for other apps to answer.
 final class WindowPlacement {
-    private struct Observation: Equatable {
+    struct Observation: Equatable {
         let pid: pid_t
         let id: Int
         let frame, area: CGRect
         let point: CGPoint
         let frontDocument: Bool
     }
-    private let worker = DispatchQueue(label: "AgentBar.window-placement", qos: .userInitiated)
-    private var previous: Observation?
-    private var pending: Operation?
-    private var attempts = 0
+    private struct Batch {
+        let windows: [Observation]
+        let operation: Operation
+        let attempts: Int
+    }
+    private let workers: OperationQueue
+    private var batches: [pid_t: Batch] = [:]
+    private var checkScheduled = false
+    var didFit: (() -> Void)?
     var enabled = false
+
+    init(workers: OperationQueue) { self.workers = workers }
+
+    convenience init() {
+        let queue = OperationQueue()
+        queue.name = "AgentBar.window-placement"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 3
+        self.init(workers: queue)
+    }
 
     static func openAccessibilitySettings() {
         let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
@@ -24,28 +39,50 @@ final class WindowPlacement {
     }
 
     func reset() {
-        previous = nil
-        pending?.cancel()
-        pending = nil
+        for batch in batches.values { batch.operation.cancel() }
+        batches.removeAll()
     }
 
-    func observe(pid: pid_t, id: Int, frame: CGRect, available: CGRect, at point: CGPoint, frontDocument: Bool) {
-        if NSEvent.pressedMouseButtons != 0 { reset(); return }
-        let current = Observation(pid: pid, id: id, frame: frame, area: available, point: point, frontDocument: frontDocument)
-        if previous != current {
-            pending?.cancel()
-            previous = current
-            attempts = 0
-        } else if pending?.isFinished != true || attempts >= 3 { return }
-        // An app can briefly withhold its accessibility window during a maximize animation.
-        attempts += 1
-        let operation = BlockOperation()
-        operation.addExecutionBlock { [weak operation] in
-            guard let operation, !operation.isCancelled else { return }
-            Self.fit(current, operation: operation)
+    func observe(_ windows: [Observation]) {
+        guard !windows.isEmpty, NSEvent.pressedMouseButtons == 0 else { reset(); return }
+        let byApp = Dictionary(grouping: windows, by: \.pid)
+        for pid in batches.keys where byApp[pid] == nil {
+            batches.removeValue(forKey: pid)?.operation.cancel()
         }
-        pending = operation
-        worker.async { operation.start() }
+        for (pid, windows) in byApp {
+            let previous = batches[pid]
+            var attempts = 0
+            if let previous, previous.windows == windows {
+                guard previous.operation.isFinished, previous.attempts < 3 else { continue }
+                attempts = previous.attempts
+            }
+            let operation = BlockOperation()
+            if let previous, !previous.operation.isFinished {
+                previous.operation.cancel()
+                operation.addDependency(previous.operation)
+            }
+            operation.addExecutionBlock { [weak self, weak operation] in
+                guard let operation else { return }
+                var moved = false
+                for window in windows {
+                    if operation.isCancelled { break }
+                    if Self.fit(window, operation: operation) { moved = true }
+                }
+                if moved { DispatchQueue.main.async { [weak self] in self?.scheduleCheck() } }
+            }
+            batches[pid] = Batch(windows: windows, operation: operation, attempts: attempts + 1)
+            workers.addOperation(operation)
+        }
+    }
+
+    private func scheduleCheck() {
+        guard !checkScheduled else { return }
+        checkScheduled = true
+        // Coalesce replies and let WindowServer publish the new frames before checking the edge.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.checkScheduled = false
+            self?.didFit?()
+        }
     }
 
     private static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -77,24 +114,24 @@ final class WindowPlacement {
         return (obj as! AXUIElement)
     }
 
-    private static func fit(_ current: Observation, operation: Operation) {
+    private static func fit(_ current: Observation, operation: Operation) -> Bool {
         func interrupted() -> Bool {
             operation.isCancelled || CGEventSource.buttonState(.combinedSessionState, button: .left)
         }
         let app = AXUIElementCreateApplication(current.pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        guard !interrupted(), let win = window(at: current, in: app) else { return }
+        guard !interrupted(), let win = window(at: current, in: app) else { return false }
         AXUIElementSetMessagingTimeout(win, 0.25)
         guard value(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               value(win, "AXFullScreen") as? Bool == false,
-              value(win, kAXMinimizedAttribute) as? Bool == false else { return }
+              value(win, kAXMinimizedAttribute) as? Bool == false else { return false }
         var point = CGPoint.zero, size = CGSize.zero, movable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(win, kAXPositionAttribute as CFString, &movable) == .success, movable.boolValue,
               read(win, kAXPositionAttribute, .cgPoint, into: &point),
               read(win, kAXSizeAttribute, .cgSize, into: &size),
               abs(point.x-current.frame.minX) <= 1, abs(point.y-current.frame.minY) <= 1,
               abs(size.width-current.frame.width) <= 1, abs(size.height-current.frame.height) <= 1,
-              !interrupted() else { return }
+              !interrupted() else { return false }
         let area = current.area, original = size
         var requested = CGSize(width: min(size.width, area.width), height: min(size.height, area.height))
         let resize = requested != original
@@ -104,15 +141,19 @@ final class WindowPlacement {
             AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &previousSize)!)
         }
         if resize {
-            guard AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &requested)!) == .success else { return }
+            guard AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &requested)!) == .success else { return false }
             guard read(win, kAXSizeAttribute, .cgSize, into: &size), size.width <= area.width+1, size.height <= area.height+1 else {
                 restore()
-                return
+                return false
             }
         }
-        guard !interrupted() else { return }
+        guard !interrupted() else { return false }
         point.x = max(area.minX, min(point.x, area.maxX-size.width))
         point.y = max(area.minY, min(point.y, area.maxY-size.height))
-        if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &point)!) != .success { restore() }
+        if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &point)!) != .success {
+            restore()
+            return false
+        }
+        return true
     }
 }

@@ -110,6 +110,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
         settings.register(defaults: ["showDesktopRow": true, "fitWindowsBelowRow": true])
         if edge != .menu { createDesktopRow() }
         refresh()
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            workspace.addObserver(self, selector: #selector(refreshPlacement(_:)), name: name, object: nil)
+        }
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.4
     }
@@ -139,6 +143,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func createDesktopRow() {
         let row = DesktopRow(edge: edge)
         row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
+        row.placement.didFit = { [weak self] in self?.refreshPlacement() }
         row.selected = { [weak self] id, button, secondary in
             guard let self else { return }
             if let selection = self.destinations[id] { self.open(selection, markReviewed: secondary && self.shortcuts[id] != nil) }
@@ -301,9 +306,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if let id = sender.representedObject as? String, let position = BarPosition(rawValue: id) { setPosition(position) }
     }
 
-    func refresh() {
+    @objc private func refreshPlacement(_ notification: Notification? = nil) {
         desktopRow?.placeOnDesktop()
         updateNativeVisibility()
+    }
+
+    func refresh() {
+        refreshPlacement()
         let stamp = clusterEnabled ? (try? clusterFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate : nil
         let clusterChanged = stamp != clusterModified
         if clusterChanged {

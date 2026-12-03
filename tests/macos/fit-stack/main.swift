@@ -1,0 +1,63 @@
+// Build with macos/WindowPlacement.swift. Pass --self-test for the in-process AX test;
+// no arguments measures the installed app with Accessibility and the left sidebar enabled.
+import AppKit
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+app.finishLaunching()
+let screen = NSScreen.screens.first!
+let selfTest = CommandLine.arguments.contains("--self-test")
+// Keep the in-process test clear of the installed left sidebar.
+let desktop = screen.visibleFrame.insetBy(dx: selfTest ? 96 : 0, dy: selfTest ? 48 : 0)
+func window(_ index: Int, _ frame: CGRect) -> NSWindow {
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.title = "Agent Bar fitting test \(index)"
+    window.setFrame(frame, display: true)
+    window.orderFrontRegardless()
+    return window
+}
+
+// Include identical stacked frames, differently sized documents and a window already clear.
+let documents = (0..<6).map { index in
+    window(index, index.isMultiple(of: 2) ? desktop : CGRect(x: desktop.minX, y: desktop.minY + 48,
+           width: desktop.width * 0.65, height: desktop.height * 0.7))
+}
+let control = window(6, desktop.insetBy(dx: desktop.width / 3, dy: desktop.height / 3))
+let initial = control.frame
+let start = ProcessInfo.processInfo.systemUptime
+// AppKit requires accessibility setters targeting the current process on its main thread.
+let layout = WindowPlacement(workers: .main)
+func checkStack() {
+    let area = CGRect(x: desktop.minX + 52, y: screen.frame.maxY - desktop.maxY, width: desktop.width - 52, height: desktop.height)
+    let candidates: [WindowPlacement.Observation] = documents.reversed().compactMap { document in
+        let frame = CGRect(x: document.frame.minX, y: screen.frame.maxY - document.frame.maxY,
+                           width: document.frame.width, height: document.frame.height)
+        guard frame.minX < area.minX else { return nil }
+        return .init(pid: ProcessInfo.processInfo.processIdentifier, id: document.windowNumber,
+                     frame: frame, area: area, point: CGPoint(x: area.minX - 26, y: frame.midY), frontDocument: false)
+    }
+    layout.observe(candidates)
+}
+if selfTest {
+    layout.didFit = checkStack
+    checkStack()
+}
+var arrivals: [Int: Double] = [:]
+while arrivals.count < documents.count && ProcessInfo.processInfo.systemUptime - start < 20 {
+    if let event = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) {
+        app.sendEvent(event)
+    }
+    app.updateWindows()
+    for (index, document) in documents.enumerated() where arrivals[index] == nil {
+        if abs(document.frame.minX - desktop.minX - 52) <= 1 && document.frame.maxX <= desktop.maxX + 1 {
+            arrivals[index] = ProcessInfo.processInfo.systemUptime - start
+        }
+    }
+}
+let untouched = control.frame == initial
+for document in documents + [control] { document.close() }
+let times = arrivals.values.sorted()
+print("Windows fitted: \(times.count)/\(documents.count), seconds:", times.map { String(format: "%.2f", $0) }.joined(separator: ", "))
+print("Window already clear of sidebar stayed in place:", untouched)
+guard times.count == documents.count, untouched, times.last! - times.first! < 2 else { exit(1) }
