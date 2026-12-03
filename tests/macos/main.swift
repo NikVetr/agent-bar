@@ -1,7 +1,7 @@
 // Exercise AppKit's actual menu and button actions without opening personal chats.
 import AppKit
 
-enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen, leaveRoom, fillDesktop }
+enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen, leaveRoom, fillDesktop, stackWindows, floatAcrossEdge }
 
 // Use a second application so WindowServer decides desktop and full-screen ordering.
 if CommandLine.arguments.dropFirst().first == "--cover" {
@@ -15,6 +15,8 @@ if CommandLine.arguments.dropFirst().first == "--cover" {
     window.setFrame(NSScreen.screens.first!.visibleFrame, display: true)
     window.collectionBehavior = [.fullScreenPrimary]
     window.orderFrontRegardless()
+    let second = NSWindow(contentRect: .zero, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    second.title = "Agent Bar secondary placement test"
     let entered = URL(fileURLWithPath: CommandLine.arguments[2])
     NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in
         try! Data().write(to: entered)
@@ -31,7 +33,18 @@ if CommandLine.arguments.dropFirst().first == "--cover" {
                 window.toggleFullScreen(nil)
             } else if command == .exitFullScreen {
                 window.toggleFullScreen(nil)
+            } else if command == .stackWindows || command == .floatAcrossEdge {
+                let desktop = NSScreen.screens.first!.visibleFrame
+                let small = desktop.insetBy(dx: desktop.width / 3, dy: desktop.height / 3)
+                window.minSize = .zero
+                window.setFrame(command == .stackWindows ? desktop : small, display: true)
+                window.minSize = window.frame.size
+                window.orderFrontRegardless()
+                second.level = command == .stackWindows ? .normal : .floating
+                second.setFrame(command == .stackWindows ? small : desktop, display: true)
+                second.orderFrontRegardless()
             } else if command == .leaveRoom || command == .fillDesktop {
+                second.orderOut(nil)
                 let desktop = NSScreen.screens.first!.visibleFrame
                 let frame = command == .fillDesktop ? desktop : desktop.insetBy(dx: desktop.width / 4, dy: desktop.height / 4)
                 window.minSize = frame.size
@@ -331,17 +344,28 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
         }
     }
     if edge == .left {
-        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.fillDesktop.rawValue]))
+        // Keep the Air's own desktop windows outside the fixture. Both test windows
+        // still come from WindowServer in their real stacking order.
+        let allWindows = strip.onScreenWindows
+        strip.onScreenWindows = { allWindows().filter { $0[kCGWindowOwnerPID as String] as? Int32 == cover.processIdentifier } }
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.stackWindows.rawValue]))
         strip.placement.enabled = true
         waitForWindow("An overlapping window must keep its controls exposed") {
             bar.refresh()
-            return strip.usesMenuBar && strip.ignoresMouseEvents && bar.main.isVisible
+            let docs = strip.onScreenWindows().filter { $0[kCGWindowLayer as String] as? Int == 0 }
+            return docs.count == 2 && docs.first?[kCGWindowNumber as String] as? Int != coverID
+                && strip.usesMenuBar && strip.ignoresMouseEvents && bar.main.isVisible
                 && bar.providerItems["claude"]!.isVisible
         }
         try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.leaveRoom.rawValue]))
         waitForWindow("The sidebar should return when the window leaves room") {
             bar.refresh()
             return !strip.usesMenuBar && !strip.ignoresMouseEvents && !bar.main.isVisible
+        }
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.floatAcrossEdge.rawValue]))
+        waitForWindow("A floating window reaching the edge must also keep its content exposed") {
+            bar.refresh()
+            return strip.usesMenuBar && bar.main.isVisible
         }
         strip.placement.enabled = false
         try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.fillDesktop.rawValue]))

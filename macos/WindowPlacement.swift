@@ -7,10 +7,13 @@ final class WindowPlacement {
         let pid: pid_t
         let id: Int
         let frame, area: CGRect
+        let point: CGPoint
+        let frontDocument: Bool
     }
     private let worker = DispatchQueue(label: "AgentBar.window-placement", qos: .userInitiated)
     private var previous: Observation?
     private var pending: Operation?
+    private var attempts = 0
     var enabled = false
 
     static func requestAccess() {
@@ -24,18 +27,20 @@ final class WindowPlacement {
         pending = nil
     }
 
-    func observe(pid: pid_t, id: Int, frame: CGRect, available: CGRect, overlapsBar: Bool) {
+    func observe(pid: pid_t, id: Int, frame: CGRect, available: CGRect, at point: CGPoint, frontDocument: Bool) {
         if NSEvent.pressedMouseButtons != 0 { reset(); return }
-        let current = Observation(pid: pid, id: id, frame: frame, area: available)
-        guard current != previous else { return }
-        previous = current
-        pending?.cancel()
-        guard overlapsBar else { return }
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let current = Observation(pid: pid, id: id, frame: frame, area: available, point: point, frontDocument: frontDocument)
+        if previous != current {
+            pending?.cancel()
+            previous = current
+            attempts = 0
+        } else if pending?.isFinished != true || attempts >= 3 { return }
+        // An app can briefly withhold its accessibility window during a maximize animation.
+        attempts += 1
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak operation] in
             guard let operation, !operation.isCancelled else { return }
-            Self.fit(current, focused: front, operation: operation)
+            Self.fit(current, operation: operation)
         }
         pending = operation
         worker.async { operation.start() }
@@ -52,15 +57,31 @@ final class WindowPlacement {
         return withUnsafeMutablePointer(to: &result) { AXValueGetValue(v as! AXValue, type, $0) }
     }
 
-    private static func fit(_ current: Observation, focused: Bool, operation: Operation) {
+    private static func window(at current: Observation, in app: AXUIElement) -> AXUIElement? {
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(app, Float(current.point.x), Float(current.point.y), &hit) == .success,
+           let hit {
+            if value(hit, kAXRoleAttribute) as? String == kAXWindowRole { return hit }
+            if let obj = value(hit, kAXWindowAttribute), CFGetTypeID(obj) == AXUIElementGetTypeID() {
+                return (obj as! AXUIElement)
+            }
+        }
+        // Some apps expose their focused window but don't implement hit testing.
+        // Only use this fallback for the front document; its frame is checked below.
+        guard current.frontDocument else { return nil }
+        let focused = NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid
+        guard let obj = value(app, focused ? kAXFocusedWindowAttribute : kAXMainWindowAttribute),
+              CFGetTypeID(obj) == AXUIElementGetTypeID() else { return nil }
+        return (obj as! AXUIElement)
+    }
+
+    private static func fit(_ current: Observation, operation: Operation) {
         func interrupted() -> Bool {
             operation.isCancelled || CGEventSource.buttonState(.combinedSessionState, button: .left)
         }
         let app = AXUIElementCreateApplication(current.pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        guard let obj = value(app, focused ? kAXFocusedWindowAttribute : kAXMainWindowAttribute),
-              CFGetTypeID(obj) == AXUIElementGetTypeID(), !interrupted() else { return }
-        let win = obj as! AXUIElement
+        guard !interrupted(), let win = window(at: current, in: app) else { return }
         AXUIElementSetMessagingTimeout(win, 0.25)
         guard value(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               value(win, "AXFullScreen") as? Bool == false,

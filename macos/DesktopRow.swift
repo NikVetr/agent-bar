@@ -12,6 +12,9 @@ final class DesktopRow: NSPanel {
     let stack = NSStackView()
     private let spacer = NSView()
     let placement = WindowPlacement()
+    var onScreenWindows = {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+    }
     private let backdrop = RowBackground()
     private let activity = NSTextField(labelWithString: "")
     private var reviews: [Control] = []
@@ -157,27 +160,42 @@ final class DesktopRow: NSPanel {
         if !isVisible { orderFrontRegardless() }
         // AppKit keeps the bar on ordinary Spaces when another app enters native full screen.
         // Keep the panel in its Space while transparent so we can detect returning to the desktop.
-        var overlap = false
-        defer { useMenuBar(overlap) }
-        guard isOnActiveSpace, placement.enabled else { placement.reset(); return }
-        let screen = CGRect(origin: .zero, size: primary.frame.size)
+        guard isOnActiveSpace, placement.enabled else {
+            placement.reset()
+            useMenuBar(false)
+            return
+        }
+        func quartz(_ r: CGRect) -> CGRect {
+            CGRect(x: r.minX, y: primary.frame.maxY-r.maxY, width: r.width, height: r.height)
+        }
+        let band = quartz(rect)
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-        for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
-            guard let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        var firstDocument = true
+        for window in onScreenWindows() {
+            guard let layer = window[kCGWindowLayer as String] as? Int, (0..<dockLevel).contains(layer),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
                   let id = window[kCGWindowNumber as String] as? Int,
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
-                  frame.width > 1, frame.height > 1, !screen.intersection(frame).isEmpty else { continue }
-            func quartz(_ r: CGRect) -> CGRect {
-                CGRect(x: r.minX, y: primary.frame.maxY-r.maxY, width: r.width, height: r.height)
+                  frame.width > 1, frame.height > 1 else { continue }
+            guard frame.intersects(quartz(primary.frame)) else { continue }
+            let overlap = frame.intersection(band)
+            guard !overlap.isEmpty else {
+                if layer == 0 { firstDocument = false }
+                continue
             }
-            overlap = !frame.intersection(quartz(rect)).isEmpty
-            guard AXIsProcessTrusted(), screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { break }
-            placement.observe(pid: pid, id: id, frame: frame, available: quartz(edge.remaining(desktop)),
-                              overlapsBar: overlap)
+
+            // WindowServer lists windows front to back. This is the first one exposed at the edge.
+            useMenuBar(true)
+            if layer == 0, AXIsProcessTrusted(), quartz(primary.frame).contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                placement.observe(pid: pid, id: id, frame: frame, available: quartz(edge.remaining(desktop)),
+                                  at: CGPoint(x: overlap.midX, y: overlap.midY), frontDocument: firstDocument)
+            } else { placement.reset() }
             return
         }
         placement.reset()
+        useMenuBar(false)
     }
 }
