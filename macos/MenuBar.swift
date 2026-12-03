@@ -149,6 +149,24 @@ final class MenuBar: NSObject, NSMenuDelegate {
             }
         }
         desktopRow = row
+        // Let launch or the placement picker finish before presenting a modal alert.
+        DispatchQueue.main.async { [weak self] in self?.offerWindowAccessSetup() }
+    }
+
+    func offerWindowAccessSetup(trusted: Bool = AXIsProcessTrusted()) {
+        let key = "didOfferWindowAccessSetup"
+        guard desktopRow?.placement.enabled == true, !settings.bool(forKey: key) else { return }
+        settings.set(true, forKey: key)
+        guard !trusted else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Keep windows beside Agent Bar"
+        let path = (Bundle.main.bundlePath as NSString).abbreviatingWithTildeInPath
+        alert.informativeText = "Allow Agent Bar to move and resize windows so both the bar and your window controls stay visible. In Privacy & Security → Accessibility, turn on Agent Bar.\n\nIf Agent Bar is missing, click + and select \(path)."
+        alert.addButton(withTitle: "Open Accessibility Settings")
+        alert.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { WindowPlacement.openAccessibilitySettings() }
     }
 
     private func showPanel(_ id: String, anchor: NSView) {
@@ -257,7 +275,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             row.placement.enabled.toggle()
         } else {
             row.placement.enabled = true
-            WindowPlacement.requestAccess()
+            WindowPlacement.openAccessibilitySettings()
         }
         row.placement.reset()
         settings.set(row.placement.enabled, forKey: "fitWindowsBelowRow")

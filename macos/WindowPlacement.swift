@@ -16,7 +16,9 @@ final class WindowPlacement {
     private var attempts = 0
     var enabled = false
 
-    static func requestAccess() {
+    static func openAccessibilitySettings() {
+        let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        if NSWorkspace.shared.open(pane) { return }
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     }

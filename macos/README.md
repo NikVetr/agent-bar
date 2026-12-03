@@ -4,7 +4,9 @@ Open **Agent Bar.app** and click **AB**. The dropdown has Chats, Git, Messages, 
 
 **AB → Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Selecting an edge moves Settings there and shows the controls immediately. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows and use the current desktop picture for their background. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. Command-drag **AB** closer to the clock to keep the dropdown within reach.
 
-The left and right sidebars are 52 points wide. To fit a maximized window beside the bar, enable **Settings → Window layout** and allow **Agent Bar** under **System Settings → Privacy & Security → Accessibility**. With fitting on, Agent Bar checks which window is visible at the selected edge, including behind a smaller front window. The controls use the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
+The left and right sidebars are 52 points wide. The first time you use a screen edge with window fitting on, Agent Bar offers to open **Privacy & Security → Accessibility**. Turn on **Agent Bar** there to let it move and resize windows. If you choose **Not Now**, you can open the same pane later from **AB → Settings → Window layout**.
+
+With fitting on, Agent Bar checks which window is visible at the selected edge, including behind a smaller front window. The controls use the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
 
 Under **Settings → Review buttons**, choose which events get a shortcut. A quota stop counts as a usage limit. When finished queues are the only selected reason, the shortcut has an outline and a queue count. Right-click a project shortcut to mark its chat reviewed.
 
@@ -27,7 +29,7 @@ python3 -m venv .venv
 open "$HOME/Applications/Agent Bar.app"
 ```
 
-The application starts its collector at launch. Keep the Python environment at the path used to build the app. For an update, quit the app from **AB → Settings**, build into an empty destination and replace the previous bundle. macOS may ask for Accessibility access again after a local rebuild.
+The application starts its collector at launch. Keep the Python environment at the path used to build the app. For an update, quit the app from **AB → Settings**, build into an empty destination and replace the previous bundle. macOS may ask for Accessibility access again after a local rebuild. If the switch is already on and Agent Bar still asks for access, remove the old Agent Bar entry in Accessibility, add the installed copy with **+**, and reopen the app.
 
 Run **Developer: Reload Window** in each existing VS Code window. Codex records completed turns in its session files. For Claude turn events, install its hooks before starting a conversation:
 

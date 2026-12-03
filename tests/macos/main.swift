@@ -376,3 +376,40 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
     }
 }
 print("All four edges stayed above ordinary windows. Native full screen hid the bar and restored it on exit.")
+
+// Exercise the real first-run alert using isolated preferences. Only its own buttons
+// are clicked; running the suite never changes macOS privacy settings.
+let setupKey = "didOfferWindowAccessSetup"
+bar.setPosition(.menu)
+bar.offerWindowAccessSetup(trusted: false)
+precondition(!preferences.bool(forKey: setupKey))
+bar.setPosition(.left)
+bar.offerWindowAccessSetup(trusted: false)
+precondition(!preferences.bool(forKey: setupKey)) // Fitting is still off.
+bar.desktopRow!.placement.enabled = true
+
+@MainActor func descendants(of view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap { descendants(of: $0) }
+}
+var setupAlerts = 0
+let dismissSetup = Timer(timeInterval: 0.1, repeats: true) { _ in
+    MainActor.assumeIsolated {
+        guard let content = NSApp.modalWindow?.contentView else { return }
+        let buttons = descendants(of: content).compactMap { $0 as? NSButton }
+        precondition(buttons.contains { $0.title == "Open Accessibility Settings" })
+        guard let later = buttons.first(where: { $0.title == "Not Now" }) else {
+            fatalError("Missing action to defer Accessibility setup")
+        }
+        setupAlerts += 1
+        later.performClick(nil)
+    }
+}
+RunLoop.main.add(dismissSetup, forMode: .modalPanel)
+bar.offerWindowAccessSetup(trusted: false)
+precondition(setupAlerts == 1 && preferences.bool(forKey: setupKey))
+bar.offerWindowAccessSetup(trusted: false)
+preferences.removeObject(forKey: setupKey)
+bar.offerWindowAccessSetup(trusted: true)
+precondition(setupAlerts == 1 && preferences.bool(forKey: setupKey))
+dismissSetup.invalidate()
+print("First-run Accessibility alert, deferral, repeat suppression and existing grant passed")
