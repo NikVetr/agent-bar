@@ -11,11 +11,12 @@ enum BarPosition: String, CaseIterable {
         case .right: return "Right sidebar"
         }
     }
+    static let sidebarWidth: CGFloat = 52
     var vertical: Bool { self == .left || self == .right }
 
     /// AppKit coordinates. visibleFrame already excludes the system menu bar and Dock.
     func bar(in d: CGRect) -> CGRect {
-        let side = min(124, d.width / 4)
+        let side = min(Self.sidebarWidth, d.width / 4)
         switch self {
         case .left: return CGRect(x: d.minX, y: d.minY, width: side, height: d.height)
         case .right: return CGRect(x: d.maxX-side, y: d.minY, width: side, height: d.height)

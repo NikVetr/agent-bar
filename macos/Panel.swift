@@ -78,7 +78,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }
                 popover.close()
                 bar.setPosition(position)
-                if let row = bar.desktopRow, row.isVisible {
+                if let row = bar.desktopRow, row.isVisible, !row.usesMenuBar {
                     show("Settings", from: row.menuButton, edge: position)
                 } else if let button = bar.main.button {
                     show("Settings", from: button, edge: .menu)

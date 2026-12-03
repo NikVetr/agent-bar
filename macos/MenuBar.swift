@@ -239,13 +239,16 @@ final class MenuBar: NSObject, NSMenuDelegate {
         return menu
     }
 
+    private var usesMenuBar: Bool { desktopRow?.usesMenuBar ?? true }
+
     private func updateNativeVisibility() {
-        let visible = desktopRow == nil
+        let visible = usesMenuBar
         guard nativeVisibility != visible else { return }
         main.isVisible = visible
         for item in providerItems.values { item.isVisible = visible }
         for shortcut in shortcuts.values { shortcut.item.isVisible = visible }
         nativeVisibility = visible
+        updateNativeIndicators()
     }
 
     @objc func togglePlacement() {
@@ -364,7 +367,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 usedSlots.insert(slot)
                 place(item, name: "AgentBar.Review.\(slot)", position: 310 + 55 * slot)
                 shortcuts[chat.key] = ReviewButton(item: item, slot: slot)
-                item.isVisible = desktopRow == nil
+                item.isVisible = usesMenuBar
                 item.button?.identifier = NSUserInterfaceItemIdentifier(chat.key)
                 item.button?.image = icons[chat.provider]
                 item.button?.imagePosition = .imageLeading
@@ -392,7 +395,22 @@ final class MenuBar: NSObject, NSMenuDelegate {
         indicators = snapshot?.indicators(now: now) ?? []
         if !queuesEnabled { indicators.removeAll { $0.control.id == "queues" } }
         if clusterEnabled, let clusterReading { indicators.append(clusterReading.indicator(now: now)) }
-        let wanted = desktopRow == nil ? Set(indicators.map { $0.control.id }) : []
+        updateNativeIndicators()
+        if let row = desktopRow {
+            let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
+                guard let b = providerItems[provider]?.button else { return nil }
+                return DesktopRow.Control(id: provider, title: b.title, help: b.toolTip ?? name, provider: provider)
+            }
+            let reviews = ready.compactMap { chat -> DesktopRow.Control? in
+                guard let b = shortcuts[chat.key]?.item.button else { return nil }
+                return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider, queueOnly: onlyQueues.contains(chat.key))
+            }
+            row.update(reviews: reviews, counters: counters + indicators.map(\.control), status: snapshot == nil ? reason : "", icons: icons)
+        }
+    }
+
+    private func updateNativeIndicators() {
+        let wanted = usesMenuBar ? Set(indicators.map { $0.control.id }) : []
         for id in Set(extraItems.keys).subtracting(wanted) {
             if let item = extraItems.removeValue(forKey: id) { NSStatusBar.system.removeStatusItem(item) }
         }
@@ -407,17 +425,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
             item.button?.identifier = NSUserInterfaceItemIdentifier(key)
             item.button?.target = self
             item.button?.action = #selector(showPanelButton(_:))
-        }
-        if let row = desktopRow {
-            let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
-                guard let b = providerItems[provider]?.button else { return nil }
-                return DesktopRow.Control(id: provider, title: b.title, help: b.toolTip ?? name, provider: provider)
-            }
-            let reviews = ready.compactMap { chat -> DesktopRow.Control? in
-                guard let b = shortcuts[chat.key]?.item.button else { return nil }
-                return DesktopRow.Control(id: chat.key, title: b.title, help: b.toolTip ?? chat.label, provider: chat.provider, queueOnly: onlyQueues.contains(chat.key))
-            }
-            row.update(reviews: reviews, counters: counters + indicators.map(\.control), status: snapshot == nil ? reason : "", icons: icons)
         }
     }
 

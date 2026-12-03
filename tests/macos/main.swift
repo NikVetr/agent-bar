@@ -1,7 +1,7 @@
 // Exercise AppKit's actual menu and button actions without opening personal chats.
 import AppKit
 
-enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen = 2 }
+enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen, leaveRoom, fillDesktop }
 
 // Use a second application so WindowServer decides desktop and full-screen ordering.
 if CommandLine.arguments.dropFirst().first == "--cover" {
@@ -31,6 +31,12 @@ if CommandLine.arguments.dropFirst().first == "--cover" {
                 window.toggleFullScreen(nil)
             } else if command == .exitFullScreen {
                 window.toggleFullScreen(nil)
+            } else if command == .leaveRoom || command == .fillDesktop {
+                let desktop = NSScreen.screens.first!.visibleFrame
+                let frame = command == .fillDesktop ? desktop : desktop.insetBy(dx: desktop.width / 4, dy: desktop.height / 4)
+                window.minSize = frame.size
+                window.setFrame(frame, display: true)
+                window.orderFrontRegardless()
             } else {
                 previous?.activate(options: [])
                 app.terminate(nil)
@@ -186,6 +192,11 @@ for edge in BarPosition.allCases {
         let strip = bar.desktopRow!
         strip.contentView!.layoutSubtreeIfNeeded()
         precondition(strip.frame == edge.bar(in: desktop))
+        if edge.vertical {
+            precondition(strip.frame.width == 52)
+            let counter = strip.stack.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "codex" }!
+            precondition(counter.imagePosition == .imageAbove && counter.toolTip?.isEmpty == false)
+        }
         let rest = edge.remaining(desktop)
         precondition(!rest.intersects(strip.frame) && rest.union(strip.frame) == desktop)
         precondition(strip.stack.orientation == (edge.vertical ? .vertical : .horizontal))
@@ -318,6 +329,22 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
         waitForWindow("The bar should return above the document after full screen") {
             !FileManager.default.fileExists(atPath: fullScreen.path) && appearsAbove(strip.windowNumber, coverID)
         }
+    }
+    if edge == .left {
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.fillDesktop.rawValue]))
+        strip.placement.enabled = true
+        waitForWindow("An overlapping window must keep its controls exposed") {
+            bar.refresh()
+            return strip.usesMenuBar && strip.ignoresMouseEvents && bar.main.isVisible
+                && bar.providerItems["claude"]!.isVisible
+        }
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.leaveRoom.rawValue]))
+        waitForWindow("The sidebar should return when the window leaves room") {
+            bar.refresh()
+            return !strip.usesMenuBar && !strip.ignoresMouseEvents && !bar.main.isVisible
+        }
+        strip.placement.enabled = false
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.fillDesktop.rawValue]))
     }
     strip.menuButton.performClick(nil)
     waitForWindow("The \(edge) bar should open the dropdown above the test window") {

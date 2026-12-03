@@ -38,21 +38,34 @@ final class DesktopRow: NSPanel {
         let surface = backdrop
         contentView = surface
         stack.orientation = edge.vertical ? .vertical : .horizontal
-        stack.alignment = edge.vertical ? .leading : .centerY
+        stack.alignment = edge.vertical ? .centerX : .centerY
         stack.spacing = edge.vertical ? 6 : 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: edge.vertical ? 6 : 12),
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: edge.vertical ? 3 : 12),
             edge.vertical ? stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 8) : stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
             edge.vertical ? stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -8) : stack.centerYAnchor.constraint(equalTo: surface.centerYAnchor)
         ])
-        if edge.vertical { stack.widthAnchor.constraint(equalTo: surface.widthAnchor, constant: -12).isActive = true }
+        if edge.vertical {
+            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -3).isActive = true
+        }
         spacer.setContentHuggingPriority(.defaultLow, for: edge.vertical ? .vertical : .horizontal)
+        if edge.vertical {
+            activity.widthAnchor.constraint(lessThanOrEqualToConstant: BarPosition.sidebarWidth - 6).isActive = true
+        }
         activity.lineBreakMode = .byTruncatingTail
         activity.font = .systemFont(ofSize: 12)
         activity.textColor = .secondaryLabelColor
         setAccessibilityLabel("Agent Bar controls")
+    }
+
+    var usesMenuBar: Bool { alphaValue == 0 }
+
+    private func useMenuBar(_ use: Bool) {
+        guard usesMenuBar != use else { return }
+        ignoresMouseEvents = use
+        alphaValue = use ? 0 : 1
     }
 
     func retire() {
@@ -66,6 +79,7 @@ final class DesktopRow: NSPanel {
         self.counters = counters
         self.icons = icons
         activity.stringValue = status
+        activity.toolTip = status
         layoutControls()
     }
 
@@ -82,16 +96,19 @@ final class DesktopRow: NSPanel {
             button.layer?.borderWidth = 1
             button.layer?.cornerRadius = 5
         }
-        button.font = .systemFont(ofSize: 13, weight: .medium)
+        button.font = .systemFont(ofSize: edge.vertical ? 11 : 13, weight: .medium)
         button.toolTip = control.help
         button.setAccessibilityLabel(control.help)
         if let provider = control.provider { button.image = icons[provider] }
         if let symbol = control.symbol { button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-        button.imagePosition = button.image == nil ? .noImage : .imageLeading
+        if button.image != nil {
+            button.imagePosition = control.title.isEmpty ? .imageOnly : (edge.vertical ? .imageAbove : .imageLeading)
+        }
         button.setContentHuggingPriority(.required, for: .horizontal)
         if edge.vertical {
             button.lineBreakMode = .byTruncatingTail
-            button.widthAnchor.constraint(lessThanOrEqualToConstant: max(40, frame.width - 12)).isActive = true
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: BarPosition.sidebarWidth - 6).isActive = true
         }
         return button
     }
@@ -105,8 +122,9 @@ final class DesktopRow: NSPanel {
         let providers = counters.map(button)
         if main.superview == nil { stack.addArrangedSubview(main) }
         var remaining = (edge.vertical ? frame.height : frame.width) - 24 - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
-        let showStatus = remaining > activity.fittingSize.width + 100 && !activity.stringValue.isEmpty
-        if showStatus { remaining -= activity.fittingSize.width + stack.spacing }
+        let statusLength = edge.vertical ? activity.fittingSize.height : activity.fittingSize.width
+        let showStatus = remaining > statusLength + 100 && !activity.stringValue.isEmpty
+        if showStatus { remaining -= statusLength + stack.spacing }
         for review in reviews {
             let item = button(review)
             remaining -= (edge.vertical ? item.fittingSize.height : item.fittingSize.width) + stack.spacing
@@ -114,7 +132,9 @@ final class DesktopRow: NSPanel {
             stack.addArrangedSubview(item)
         }
         stack.addArrangedSubview(spacer)
-        if showStatus { stack.addArrangedSubview(activity) }
+        if showStatus {
+            stack.addArrangedSubview(activity)
+        }
         for provider in providers { stack.addArrangedSubview(provider) }
         lastLength = edge.vertical ? frame.height : frame.width
     }
@@ -136,7 +156,10 @@ final class DesktopRow: NSPanel {
 
         if !isVisible { orderFrontRegardless() }
         // AppKit keeps the bar on ordinary Spaces when another app enters native full screen.
-        guard isOnActiveSpace, placement.enabled, AXIsProcessTrusted() else { placement.reset(); return }
+        // Keep the panel in its Space while transparent so we can detect returning to the desktop.
+        var overlap = false
+        defer { useMenuBar(overlap) }
+        guard isOnActiveSpace, placement.enabled else { placement.reset(); return }
         let screen = CGRect(origin: .zero, size: primary.frame.size)
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
@@ -146,12 +169,13 @@ final class DesktopRow: NSPanel {
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
                   frame.width > 1, frame.height > 1, !screen.intersection(frame).isEmpty else { continue }
-            guard screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { break }
             func quartz(_ r: CGRect) -> CGRect {
                 CGRect(x: r.minX, y: primary.frame.maxY-r.maxY, width: r.width, height: r.height)
             }
+            overlap = !frame.intersection(quartz(rect)).isEmpty
+            guard AXIsProcessTrusted(), screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { break }
             placement.observe(pid: pid, id: id, frame: frame, available: quartz(edge.remaining(desktop)),
-                              overlapsBar: !frame.intersection(quartz(rect)).isEmpty)
+                              overlapsBar: overlap)
             return
         }
         placement.reset()

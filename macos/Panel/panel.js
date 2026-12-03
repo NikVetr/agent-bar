@@ -901,9 +901,11 @@ views.Settings = async (parent) => {
     }
     pos.append(positions);
     if (settings.position !== 'menu') {
-        const hint = settings.fit && settings.trusted
-            ? 'Windows fit beside the bar when you open, move or resize them.'
-            : 'Enable fitting to keep window controls clear of the bar.';
+        const hint = !settings.fit
+            ? 'The bar stays in front of windows.'
+            : settings.trusted
+              ? 'Windows fit beside the bar. If a window can’t fit, the controls move to the menu bar.'
+              : 'Allow Accessibility to fit windows beside the bar. Until then, overlapping windows move the controls to the menu bar.';
         row(pos, 'Window layout', hint).append(
             button(
                 settings.trusted
