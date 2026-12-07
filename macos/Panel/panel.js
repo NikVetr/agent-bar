@@ -135,7 +135,10 @@ function tabsFor(s) {
         'Info',
     ];
 }
+action($('message-actions'), 'Reset all limits', 'reset-all-limits');
 async function showTab(name) {
+    clearTimeout(timer);
+    $('message-actions').hidden = name !== 'Messages';
     if (name === 'working' || name === 'waiting') {
         stateFilter = name;
         name = 'Chats';
@@ -555,9 +558,6 @@ views.Git = async (parent, snap) => {
     }
 };
 views.Messages = async (parent, snap) => {
-    const controls = node('div');
-    parent.append(controls);
-    action(controls, 'Reset all limits', 'reset-all-limits');
     for (const m of snap.messages?.recent || []) {
         if (!textMatch(m.body, m.sender_title, m.recipient_title)) continue;
         const a = row(
@@ -577,14 +577,10 @@ views.Messages = async (parent, snap) => {
             l.sender,
             l.recipient,
         );
-    for (const s of snap.messages?.senders || [])
-        if (s.hourly >= s.limit)
-            action(
-                row(parent, s.title, s.hourly + '/' + s.limit + ' sent'),
-                'Raise hourly limit',
-                'raise-limit',
-                s.sender,
-            );
+    for (const s of snap.messages?.senders || []) {
+        const actions = row(parent, s.title || s.sender, s.hourly + ' of ' + s.limit + ' sent this hour');
+        if (s.hourly >= s.limit) action(actions, 'Raise hourly limit', 'raise-limit', s.sender);
+    }
     if (snap.messages?.refusals?.length) facts(group(parent, 'Recent refusals'), snap.messages.refusals);
     if (snap.rows?.length) ticketForm(parent, snap, true);
 };

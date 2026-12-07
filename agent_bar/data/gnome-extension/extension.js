@@ -3815,6 +3815,12 @@ class Tracker {
                 toolbar.add_child(new St.Widget({x_expand: true}));
             }
         }
+        if (this._view === 'messages') {
+            const reset = new St.Button({label: 'Reset all limits', can_focus: true, style_class: 'tracker-filter tracker-reset-limit'});
+            this._tooltip(reset, 'Set every chat’s hourly and per-recipient message counts to zero');
+            reset.connect('clicked', () => this._resetLimit());
+            toolbar.add_child(reset);
+        }
         // One button expands every group when any is collapsed, and collapses them all otherwise; Git, Messages and
         // Info have no groups.
         this._bulk = null;
@@ -5222,13 +5228,6 @@ class Tracker {
     // Each pair of conversations' messages as a thread, oldest first. The header names the projects and has a button
     // for each conversation; read messages fold to one line except the newest, and clicking a message folds or unfolds it.
     _renderMessages(snapshot, query) {
-        const toolbar = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false, style_class: 'tracker-ticket-bar'});
-        toolbar._ornamentLabel?.hide();
-        const reset = new St.Button({label: 'Reset all limits', can_focus: true, style_class: 'tracker-filter tracker-reset-limit'});
-        this._tooltip(reset, 'Reset hourly and per-conversation message counts for all chats');
-        reset.connect('clicked', () => this._resetLimit());
-        toolbar.add_child(reset);
-        this._section.addMenuItem(toolbar);
         const all = snapshot.messages?.recent || [];
         const symbol = key => PROVIDERS[key.split(':')[0]]?.[0] || '•';
         const threads = messageThreads(all.filter(m => `${m.body} ${m.sender_title} ${m.recipient_title} ${m.sender_project} ${m.recipient_project}`

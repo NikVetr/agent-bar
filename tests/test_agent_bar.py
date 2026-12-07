@@ -603,8 +603,16 @@ class TrackerTests(unittest.TestCase):
             rows = [dict(key=k, provider='claude', title=k, project='p', state='finished') for k in (a, b, c)]
             (root / 'snapshot.json').write_text(json.dumps({'rows': rows}))
             (root / 'ledger.json').write_text(json.dumps({'conversations': {}}))
-            with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'), unittest.mock.patch.object(messages, 'PEER_LIMIT', 1):
+            with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'), unittest.mock.patch.object(messages, 'PEER_LIMIT', 2):
                 for sender, recipient in ((a, b), (b, a), (c, b)):
+                    messages.send(sender, recipient, 'partial', root, now=95)
+                partial = messages.summary(root, now=96)
+                self.assertEqual(partial['held'], [])
+                self.assertEqual([e['hourly'] for e in partial['senders']], [1, 1, 1])
+                messages.reset_all_limits(root, now=97)
+                self.assertEqual([e['hourly'] for e in messages.summary(root, now=98)['senders']], [0, 0, 0])
+                for sender, recipient in ((a, b), (b, a), (c, b)):
+                    self.assertEqual(messages.send(sender, recipient, 'fresh', root, now=99)['remaining'], 1)
                     messages.send(sender, recipient, 'one', root, now=100)
                 messages.raise_limit(a, root, now=101)
                 before = messages.summary(root, now=102)
@@ -616,6 +624,7 @@ class TrackerTests(unittest.TestCase):
                 self.assertEqual(after['recent'], before['recent'])
                 self.assertTrue(all(e['hourly'] == 0 for e in after['senders']))
                 self.assertEqual(next(e['limit'] for e in after['senders'] if e['sender'] == a), messages.RAISED_HOURLY)
+                messages.send(b, a, 'one', root, now=104.5)
                 messages.send(b, a, 'two', root, now=105)
                 with self.assertRaisesRegex(ValueError, 'Loop guard'):
                     messages.send(b, a, 'three', root, now=106)

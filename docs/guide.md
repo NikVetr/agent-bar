@@ -238,7 +238,7 @@ If a chat reaches a limit, its next send is refused; the agent is told to wait, 
 **Allow another round** or **Allow 30 an hour, for an hour** to lift it.
 
 Under **Sending limits**, each chat that sent a message in the past hour shows its count (for example, “6 of 10
-this hour”) and, if it hit the limit, when it can send again. **Reset all limits** resets the hourly and per-pair message counts for every chat. **Reset limit** gives a pair another round in both
+this hour”) and, if it hit the limit, when it can send again. Use **Reset all limits** in the Messages toolbar at any time to set every chat’s hourly and per-recipient counts to zero. **Reset limit** gives a pair another round in both
 directions and restarts both hourly counts. Once a sender has used half its hourly allowance, **Allow more for an
 hour** raises its cap to 30 for one hour.
 
