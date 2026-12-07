@@ -555,6 +555,9 @@ views.Git = async (parent, snap) => {
     }
 };
 views.Messages = async (parent, snap) => {
+    const controls = node('div');
+    parent.append(controls);
+    action(controls, 'Reset all limits', 'reset-all-limits');
     for (const m of snap.messages?.recent || []) {
         if (!textMatch(m.body, m.sender_title, m.recipient_title)) continue;
         const a = row(

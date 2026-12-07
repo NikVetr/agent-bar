@@ -595,6 +595,31 @@ class TrackerTests(unittest.TestCase):
             with unittest.mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': '', 'CODEX_THREAD_ID': 't1'}):
                 self.assertEqual(messages.caller(), 'codex:t1')
 
+    def test_reset_all_message_limits_keeps_messages_and_temporary_raises(self):
+        from agent_bar import messages
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            a, b, c = 'claude:a', 'claude:b', 'claude:c'
+            rows = [dict(key=k, provider='claude', title=k, project='p', state='finished') for k in (a, b, c)]
+            (root / 'snapshot.json').write_text(json.dumps({'rows': rows}))
+            (root / 'ledger.json').write_text(json.dumps({'conversations': {}}))
+            with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'), unittest.mock.patch.object(messages, 'PEER_LIMIT', 1):
+                for sender, recipient in ((a, b), (b, a), (c, b)):
+                    messages.send(sender, recipient, 'one', root, now=100)
+                messages.raise_limit(a, root, now=101)
+                before = messages.summary(root, now=102)
+                self.assertEqual(len(before['held']), 3)
+                messages.reset_all_limits(root, now=103)
+                after = messages.summary(root, now=104)
+                self.assertEqual(after['held'], [])
+                self.assertEqual(after['unread'], before['unread'])
+                self.assertEqual(after['recent'], before['recent'])
+                self.assertTrue(all(e['hourly'] == 0 for e in after['senders']))
+                self.assertEqual(next(e['limit'] for e in after['senders'] if e['sender'] == a), messages.RAISED_HOURLY)
+                messages.send(b, a, 'two', root, now=105)
+                with self.assertRaisesRegex(ValueError, 'Loop guard'):
+                    messages.send(b, a, 'three', root, now=106)
+
     def test_held_pairs_show_refused_sends_until_the_user_resets_them(self):
         from agent_bar import messages
         with tempfile.TemporaryDirectory() as root:
@@ -839,7 +864,7 @@ class TrackerTests(unittest.TestCase):
             (root / 'ledger.json').write_text(json.dumps({'conversations': {}}))
             with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'):
                 with self.assertRaisesRegex(ValueError, 'Claude Code or Codex'): messages.send('claude:old', 'copilot:x', 'hi', root)
-        for command in [['reset-limit', 'claude:a', 'claude:b'], ['raise-limit', 'claude:a']]:
+        for command in [['reset-limit', 'claude:a', 'claude:b'], ['reset-all-limits'], ['raise-limit', 'claude:a']]:
             refused = subprocess.run([sys.executable, '-m', 'agent_bar', *command], capture_output=True, text=True,
                                      env={**os.environ, 'CLAUDE_CODE_SESSION_ID': 'a', 'HOME': '/nonexistent'})
             self.assertEqual(refused.returncode, 1)

@@ -317,6 +317,16 @@ def reset_limit(first, second, root=ROOT, now=None):
     return {'ok': True}
 
 
+def reset_all_limits(root=ROOT, now=None):
+    """Start a fresh message allowance for every conversation in one transaction."""
+    with connect(root) as connection:
+        # This reset supersedes every earlier pair reset. Reuse the same cutoffs as reset_limit.
+        connection.execute('DELETE FROM resets')
+        connection.execute('INSERT INTO resets (at, sender, recipient) '
+                           'SELECT ?, sender, recipient FROM messages GROUP BY sender, recipient', (now or time.time(),))
+    return {'ok': True}
+
+
 def raise_limit(sender, root=ROOT, now=None):
     """The user lets one conversation send RAISED_HOURLY messages an hour for the next RAISE_SECONDS."""
     now = now or time.time()
