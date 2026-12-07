@@ -27,6 +27,8 @@ final class DesktopRow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    // Leave room for a side-facing popover pointer below its rounded top corner or above its bottom corner.
+    private static let sidebarEndInset: CGFloat = 30
     let edge: BarPosition
 
     init(edge: BarPosition = .top) {
@@ -52,8 +54,8 @@ final class DesktopRow: NSPanel {
         surface.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: edge.vertical ? 3 : 12),
-            edge.vertical ? stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 8) : stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
-            edge.vertical ? stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -8) : stack.centerYAnchor.constraint(equalTo: surface.centerYAnchor)
+            edge.vertical ? stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: Self.sidebarEndInset) : stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
+            edge.vertical ? stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -Self.sidebarEndInset) : stack.centerYAnchor.constraint(equalTo: surface.centerYAnchor)
         ])
         if edge.vertical {
             stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -3).isActive = true
@@ -167,7 +169,8 @@ final class DesktopRow: NSPanel {
         let main = menuButton
         let providers = counters.map(button)
         if main.superview == nil { stack.addArrangedSubview(main) }
-        var remaining = (edge.vertical ? frame.height : frame.width) - 24 - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
+        let available = edge.vertical ? frame.height - 2 * Self.sidebarEndInset : frame.width - 24
+        var remaining = available - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
         let statusLength = edge.vertical ? activity.fittingSize.height : activity.fittingSize.width
         let showStatus = remaining > statusLength + 100 && !activity.stringValue.isEmpty
         if showStatus { remaining -= statusLength + stack.spacing }

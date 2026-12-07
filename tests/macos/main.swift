@@ -291,6 +291,13 @@ func waitFor(_ check: String, _ expected: String) {
     } while Date() < deadline
     fatalError("Expected \(expected), got \(actual): \(evaluate("document.body?.innerText"))")
 }
+func pointsToSidebar(_ row: DesktopRow) -> Bool {
+    guard let window = panel.web.window, window.isVisible else { return false }
+    let body = window.convertToScreen(panel.web.convert(panel.web.bounds, to: nil))
+    let anchor = row.convertToScreen(row.menuButton.convert(row.menuButton.bounds, to: nil))
+    let gap = row.edge == .left ? body.minX - anchor.maxX : anchor.minX - body.maxX
+    return (0...25).contains(gap) && anchor.midY < body.maxY - 20 && anchor.midY > body.minY + 20
+}
 precondition(panel.web.window?.isVisible != true)
 waitFor("document.querySelector('#content article') ? 'ready' : ''", "ready")
 menuButton.performClick(nil)
@@ -428,11 +435,16 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
             return docs.count == 2 && docs.first?[kCGWindowNumber as String] as? Int != coverID
                 && strip.usesMenuBar && strip.ignoresMouseEvents && bar.main.isVisible
         }
+        bar.menuButton.performClick(nil)
+        waitFor("document.querySelector('nav button')?.textContent", "Chats")
+        _ = evaluate("document.getElementById('prefs').click()")
+        waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "left")
         try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.leaveRoom.rawValue]))
         waitForWindow("The sidebar should return when the window leaves room") {
             bar.refresh()
-            return !strip.usesMenuBar && !strip.ignoresMouseEvents && !bar.main.isVisible
+            return !strip.usesMenuBar && !strip.ignoresMouseEvents && !bar.main.isVisible && pointsToSidebar(strip)
         }
+        waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "left")
         try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.floatAcrossEdge.rawValue]))
         waitForWindow("A floating window reaching the edge must also keep its content exposed") {
             bar.refresh()
@@ -445,6 +457,7 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
     waitForWindow("The \(edge) bar should open the dropdown above the test window") {
         appearsAbove(strip.windowNumber, coverID) && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
+    if edge.vertical { precondition(pointsToSidebar(strip), "Dropdown must point sideways to AB") }
 }
 print("All four edges stayed above ordinary windows. Native full screen hid the bar and restored it on exit.")
 

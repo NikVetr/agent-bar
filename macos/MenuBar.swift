@@ -305,6 +305,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func updateNativeVisibility() {
         let visible = usesMenuBar
         guard nativeVisibility != visible else { return }
+        if !visible, nativeVisibility == true, let row = desktopRow { panel?.followSidebar(row) }
         main.isVisible = visible
         for shortcut in shortcuts.values { shortcut.item.isVisible = visible }
         nativeVisibility = visible

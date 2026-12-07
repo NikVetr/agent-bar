@@ -41,6 +41,20 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     func show(_ tab: String, from button: NSView, edge: BarPosition) {
         if popover.isShown { popover.close() }
         self.tab = tab
+        attach(to: button, edge: edge)
+        if loaded { selectTab() }
+        else if !web.isLoading { web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets) }
+    }
+
+    func followSidebar(_ row: DesktopRow) {
+        guard popover.isShown, row.edge.vertical, row.isOnActiveSpace,
+              pointerAnchor?.window !== row else { return }
+        let id = pointerAnchor?.identifier
+        let control = row.stack.arrangedSubviews.first { id != nil && $0.identifier == id } ?? row.menuButton
+        attach(to: control, edge: row.edge)
+    }
+
+    private func attach(to button: NSView, edge: BarPosition) {
         let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
         popover.contentSize = NSSize(width: min(Self.preferredSize.width, size.width-40), height: min(Self.preferredSize.height, size.height-60))
         let side: NSRectEdge
@@ -53,8 +67,6 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
             NotificationCenter.default.addObserver(self, selector: #selector(taperPointer), name: NSWindow.didMoveNotification, object: window)
         }
         taperPointer()
-        if loaded { selectTab() }
-        else if !web.isLoading { web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets) }
     }
 
     // Trim the native chevron to a point. AppKit still positions, shades and dismisses the popover.
