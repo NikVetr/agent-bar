@@ -39,8 +39,11 @@ final class DesktopRow: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenNone, .ignoresCycle]
-        let surface = backdrop
+        let surface = NSView()
         contentView = surface
+        backdrop.frame = surface.bounds
+        backdrop.autoresizingMask = [.width, .height]
+        surface.addSubview(backdrop)
         stack.orientation = edge.vertical ? .vertical : .horizontal
         stack.alignment = edge.vertical ? .centerX : .centerY
         stack.spacing = edge.vertical ? 6 : 9
@@ -68,7 +71,6 @@ final class DesktopRow: NSPanel {
         let light = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         guard light != lightInk else { return }
         lightInk = light
-        backdrop.shadeForMenu(lightInk: light)
         activity.textColor = light ? .white : .black
         for case let button as NSButton in stack.arrangedSubviews { styleMenuButton(button) }
     }
@@ -175,7 +177,10 @@ final class DesktopRow: NSPanel {
         let desktop = primary.visibleFrame
         let rect = edge.bar(in: desktop)
         if frame != rect { setFrame(rect, display: true) }
-        backdrop.update(screen: primary)
+        // Fitting exposes the real desktop under the top row. A pinned row still needs
+        // a backing so window content cannot show through its controls.
+        backdrop.isHidden = edge == .top && placement.enabled
+        if !backdrop.isHidden { backdrop.update(screen: primary) }
         if lastLength != (edge.vertical ? rect.height : rect.width) { layoutControls() }
 
         if !isVisible { orderFrontRegardless() }

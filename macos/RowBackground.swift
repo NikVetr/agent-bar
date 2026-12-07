@@ -10,17 +10,6 @@ final class RowBackground: NSView {
     private var fill = NSColor.clear
     private var nextCheck = Date.distantPast
 
-    private var menuShade: NSGradient?
-
-    func shadeForMenu(lightInk: Bool) {
-        let color: NSColor = lightInk ? .black : .white
-        menuShade = NSGradient(colorsAndLocations: (color.withAlphaComponent(0.12), 0),
-                               (color.withAlphaComponent(0.02), 0.35),
-                               (color.withAlphaComponent(0.02), 0.5),
-                               (color.withAlphaComponent(0.22), 1))
-        needsDisplay = true
-    }
-
     func update(screen: NSScreen) {
         guard Date() >= nextCheck || screen.frame != screenFrame else { return }
         let previousFrame = screenFrame
@@ -45,7 +34,6 @@ final class RowBackground: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        defer { menuShade?.draw(in: bounds, angle: 0) }
         fill.setFill()
         dirtyRect.fill()
         guard let image, let window, image.size.width > 0, image.size.height > 0 else { return }

@@ -217,6 +217,24 @@ for edge in BarPosition.allCases {
         let strip = bar.desktopRow!
         strip.contentView!.layoutSubtreeIfNeeded()
         precondition(strip.frame == edge.bar(in: desktop))
+        if edge == .top {
+            let surface = strip.contentView!
+            let backing = surface.subviews.first { $0 is RowBackground }!
+            let windows = strip.onScreenWindows
+            strip.onScreenWindows = { [] }
+            strip.placement.enabled = true
+            strip.placeOnDesktop()
+            precondition(backing.isHidden && !strip.usesMenuBar)
+            let pixels = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+            surface.cacheDisplay(in: surface.bounds, to: pixels)
+            for x in [1, pixels.pixelsWide / 2, pixels.pixelsWide - 2] {
+                precondition(pixels.colorAt(x: x, y: 1)?.alphaComponent == 0, "The row paints across the desktop")
+            }
+            strip.placement.enabled = false
+            strip.onScreenWindows = windows
+            strip.placeOnDesktop()
+            precondition(!backing.isHidden)
+        }
         if edge.vertical {
             precondition(strip.frame.width == 52)
             let counter = strip.stack.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "codex" }!
