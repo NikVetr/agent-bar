@@ -1,5 +1,6 @@
 // Exercise AppKit's actual menu and button actions without opening personal chats.
 import AppKit
+import WebKit
 
 enum CoverCommand: UInt8 { case enterFullScreen = 1, exitFullScreen, leaveRoom, fillDesktop, stackWindows, floatAcrossEdge }
 
@@ -232,7 +233,6 @@ for edge in BarPosition.allCases {
 }
 bar.setPosition(.top)
 let menuButton = bar.desktopRow!.stack.arrangedSubviews.compactMap { $0 as? NSButton }.first!
-menuButton.performClick(nil)
 let panel = bar.panel!
 func evaluate(_ script: String) -> String {
     var done = false, value = ""
@@ -254,8 +254,21 @@ func waitFor(_ check: String, _ expected: String) {
     } while Date() < deadline
     fatalError("Expected \(expected), got \(actual): \(evaluate("document.body?.innerText"))")
 }
+precondition(panel.web.window?.isVisible != true)
+waitFor("document.querySelector('#content article') ? 'ready' : ''", "ready")
+menuButton.performClick(nil)
 waitFor("document.querySelector('nav button')?.textContent", "Chats")
 waitFor("document.querySelector('nav')?.textContent.includes('Queues') && !document.querySelector('nav')?.textContent.includes('Cluster') ? 'ok' : ''", "ok")
+// A transparent HTML background alone can still leave an opaque WebKit canvas over the pointer's material.
+let corner = WKSnapshotConfiguration()
+corner.rect = NSRect(x: 0, y: 0, width: 3, height: 3)
+var cornerAlpha: CGFloat?
+panel.web.takeSnapshot(with: corner) { image, _ in
+    cornerAlpha = image?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.colorAt(x: 1, y: 1)?.alphaComponent
+}
+let snapshotDeadline = Date().addingTimeInterval(8)
+while cornerAlpha == nil && Date() < snapshotDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+precondition(cornerAlpha == 0, "The dashboard canvas hides the native popover material")
 _ = evaluate("document.getElementById('prefs').click()")
 waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "top")
 _ = evaluate("document.querySelector('[data-position=top]').click()")

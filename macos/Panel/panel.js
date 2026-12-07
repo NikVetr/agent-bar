@@ -143,10 +143,10 @@ async function showTab(name) {
         stateFilter = name;
         name = 'Chats';
     } else stateFilter = '';
+    if (name !== tab || search.value || scope.value) body.replaceChildren();
     tab = name;
     search.value = '';
     scope.replaceChildren();
-    body.replaceChildren();
     notice();
     await load();
 }

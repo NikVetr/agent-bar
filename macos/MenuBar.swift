@@ -69,6 +69,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private var clusterModified: Date?
     private var clusterReading: ClusterReading?
     private(set) var panel: Panel?
+
+    @discardableResult
+    private func preparePanel() -> Panel {
+        if let panel { return panel }
+        let dashboard = Panel(bar: self)
+        panel = dashboard
+        return dashboard
+    }
     var clusterEnabled: Bool { settings.bool(forKey: "clusterExtension") }
     var queuesEnabled: Bool { settings.bool(forKey: "queuesExtension") }
     var clusterSource: URL { clusterFile }
@@ -133,14 +141,17 @@ final class MenuBar: NSObject, NSMenuDelegate {
         }
         let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 0.4
+        DispatchQueue.main.async { [weak self] in self?.preparePanel() }
     }
 
     // Keep the provider's color when AppKit draws the button on either menu-bar appearance.
     private static func providerIcon(_ symbol: String, color: NSColor) -> NSImage {
         let icon = NSImage(size: NSSize(width: 16, height: 18), flipped: false) { bounds in
+            let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let ink = dark ? color.blended(withFraction: 0.18, of: .white) ?? color : color
             let glyph = NSAttributedString(string: symbol, attributes: [
-                .font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: color,
-                .strokeColor: color.shadow(withLevel: 0.55) ?? color, .strokeWidth: -3
+                .font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: ink,
+                .strokeColor: dark ? ink : color.shadow(withLevel: 0.55) ?? color, .strokeWidth: -3
             ])
             let size = glyph.size()
             glyph.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
@@ -194,8 +205,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func showPanel(_ id: String, anchor: NSView) {
         let tabs = ["windows":"Windows", "mail":"Messages", "tickets":"Tickets", "queues":"Queues", "cluster":"Cluster"]
         let tab = id.hasPrefix("quota.") ? "Quota" : tabs[id] ?? (["working","waiting"].contains(id) ? id : "Chats")
-        if panel == nil { panel = Panel(bar: self) }
-        panel?.show(tab, from: anchor, edge: anchor is NSStatusBarButton || anchor === menuButton ? .menu : edge)
+        preparePanel().show(tab, from: anchor, edge: anchor is NSStatusBarButton || anchor === menuButton ? .menu : edge)
     }
 
     @objc private func showPanelButton(_ sender: NSButton) {
@@ -323,7 +333,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     @objc private func refreshPlacement(_ notification: Notification? = nil) {
-        desktopRow?.placeOnDesktop()
+        if let row = desktopRow {
+            if row.edge == .top { row.matchMenuAppearance(main.button?.effectiveAppearance ?? NSApp.effectiveAppearance) }
+            row.placeOnDesktop()
+        }
         updateNativeVisibility()
     }
 

@@ -20,6 +20,7 @@ final class DesktopRow: NSPanel {
     private var reviews: [Control] = []
     private var counters: [Control] = []
     private var icons: [String: NSImage] = [:]
+    private var lightInk: Bool?
     private var lastLength: CGFloat = -1
     var selected: ((String, NSButton, Bool) -> Void)?
     private(set) lazy var menuButton = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
@@ -61,6 +62,24 @@ final class DesktopRow: NSPanel {
         activity.font = .systemFont(ofSize: 12)
         activity.textColor = .secondaryLabelColor
         setAccessibilityLabel("Agent Bar controls")
+    }
+
+    func matchMenuAppearance(_ appearance: NSAppearance) {
+        let light = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guard light != lightInk else { return }
+        lightInk = light
+        backdrop.shadeForMenu(lightInk: light)
+        activity.textColor = light ? .white : .black
+        for case let button as NSButton in stack.arrangedSubviews { styleMenuButton(button) }
+    }
+
+    private func styleMenuButton(_ button: NSButton) {
+        guard let lightInk else { return }
+        let ink: NSColor = lightInk ? .white : .black
+        button.contentTintColor = ink
+        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+            .foregroundColor: ink, .font: button.font ?? NSFont.menuBarFont(ofSize: 0)
+        ])
     }
 
     var usesMenuBar: Bool { alphaValue == 0 }
@@ -114,6 +133,7 @@ final class DesktopRow: NSPanel {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             button.widthAnchor.constraint(lessThanOrEqualToConstant: BarPosition.sidebarWidth - 6).isActive = true
         }
+        styleMenuButton(button)
         return button
     }
 

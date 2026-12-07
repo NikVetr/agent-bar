@@ -6,8 +6,7 @@
         system-ui,
         sans-serif;
     color: #202124;
-    --background: #f3f3f5;
-    --surface: #fff;
+    --surface: rgb(255 255 255 / 72%);
     --text-secondary: #595c61;
     --line: #d4d5d8;
     --accent: #0865c9;
@@ -20,8 +19,7 @@
 @media (prefers-color-scheme: dark) {
     :root {
         color: #f1f1f3;
-        --background: #28292c;
-        --surface: #323337;
+        --surface: rgb(64 65 70 / 65%);
         --text-secondary: #b8b9be;
         --line: #4c4d53;
         --accent: #83b9ff;
@@ -42,7 +40,7 @@ body {
     height: 100vh;
     display: flex;
     flex-direction: column;
-    background: var(--background);
+    background: transparent;
 }
 header,
 nav,

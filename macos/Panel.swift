@@ -4,6 +4,7 @@ import WebKit
 
 /// The popover loads only bundled assets. User content reaches WebKit as JSON, never as JavaScript source.
 final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+    private static let preferredSize = NSSize(width: 690, height: 620)
     private let popover = NSPopover()
     let web: WKWebView
     private let assets: URL
@@ -17,10 +18,14 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         assets = Bundle.main.url(forResource: "Panel", withExtension: nil) ?? development
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        web = WKWebView(frame: .zero, configuration: configuration)
+        web = WKWebView(frame: NSRect(origin: .zero, size: Self.preferredSize), configuration: configuration)
         super.init()
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "agentBar")
         web.navigationDelegate = self
+        // On macOS the under-page color controls overscroll. WebKit also paints its own page canvas.
+        if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+            web.setValue(false, forKey: "drawsBackground")
+        }
         web.underPageBackgroundColor = .clear
         let view = NSViewController()
         view.view = web
@@ -34,11 +39,12 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         if popover.isShown { popover.close() }
         self.tab = tab
         let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
-        popover.contentSize = NSSize(width: min(690, size.width-40), height: min(620, size.height-60))
+        popover.contentSize = NSSize(width: min(Self.preferredSize.width, size.width-40), height: min(Self.preferredSize.height, size.height-60))
         let side: NSRectEdge
         switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
         if loaded { selectTab() }
+        else if !web.isLoading { web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets) }
     }
 
     func refreshIfOpen() {
@@ -50,7 +56,15 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         web.callAsyncJavaScript("return window.showTab(tab)", arguments: ["tab":tab], in: nil, in: .page) { _ in }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; selectTab() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loaded = false
+        if popover.isShown { webView.reload() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded = true
+        selectTab()
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(action.request.url?.standardizedFileURL == assets.appendingPathComponent("index.html").standardizedFileURL ? .allow : .cancel)
     }
