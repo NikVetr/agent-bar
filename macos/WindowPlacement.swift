@@ -133,22 +133,41 @@ final class WindowPlacement {
         return withUnsafeMutablePointer(to: &result) { AXValueGetValue(v as! AXValue, type, $0) }
     }
 
+    private static func matchingFrame(_ window: AXUIElement, _ observed: CGRect) -> CGRect? {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard read(window, kAXPositionAttribute, .cgPoint, into: &origin),
+              read(window, kAXSizeAttribute, .cgSize, into: &size),
+              abs(origin.x-observed.minX) <= 1, abs(origin.y-observed.minY) <= 1,
+              abs(size.width-observed.width) <= 1, abs(size.height-observed.height) <= 1 else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
     private static func window(at current: Observation, in app: AXUIElement) -> AXUIElement? {
         var hit: AXUIElement?
-        if AXUIElementCopyElementAtPosition(app, Float(current.point.x), Float(current.point.y), &hit) == .success,
-           let hit {
-            if value(hit, kAXRoleAttribute) as? String == kAXWindowRole { return hit }
-            if let obj = value(hit, kAXWindowAttribute), CFGetTypeID(obj) == AXUIElementGetTypeID() {
-                return (obj as! AXUIElement)
+        if AXUIElementCopyElementAtPosition(app, Float(current.point.x), Float(current.point.y), &hit) == .success, let hit {
+            let element = value(hit, kAXRoleAttribute) as? String == kAXWindowRole ? hit : value(hit, kAXWindowAttribute)
+            if let element, CFGetTypeID(element) == AXUIElementGetTypeID() {
+                let window = element as! AXUIElement
+                if matchingFrame(window, current.frame) != nil { return window }
             }
         }
-        // Some apps expose their focused window but don't implement hit testing.
-        // Only use this fallback for the front document; its frame is checked below.
-        guard current.frontDocument else { return nil }
-        let focused = NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid
-        guard let obj = value(app, focused ? kAXFocusedWindowAttribute : kAXMainWindowAttribute),
-              CFGetTypeID(obj) == AXUIElementGetTypeID() else { return nil }
-        return (obj as! AXUIElement)
+        if current.frontDocument {
+            let focused = NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid
+            if let element = value(app, focused ? kAXFocusedWindowAttribute : kAXMainWindowAttribute),
+               CFGetTypeID(element) == AXUIElementGetTypeID() {
+                let window = element as! AXUIElement
+                if matchingFrame(window, current.frame) != nil { return window }
+            }
+        }
+        // Some apps, including Excel, list a background window but return no element at the overlap.
+        // Identical frames alone cannot tell us which of two stacked documents to move.
+        guard let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        var match: AXUIElement?
+        for window in windows where matchingFrame(window, current.frame) != nil {
+            guard match == nil else { return nil }
+            match = window
+        }
+        return match
     }
 
     private static func fit(_ current: Observation, operation: Operation) -> Bool {
@@ -162,13 +181,10 @@ final class WindowPlacement {
         guard value(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               value(win, "AXFullScreen") as? Bool == false,
               value(win, kAXMinimizedAttribute) as? Bool == false else { return false }
-        var point = CGPoint.zero, size = CGSize.zero, movable = DarwinBoolean(false)
+        var movable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(win, kAXPositionAttribute as CFString, &movable) == .success, movable.boolValue,
-              read(win, kAXPositionAttribute, .cgPoint, into: &point),
-              read(win, kAXSizeAttribute, .cgSize, into: &size),
-              abs(point.x-current.frame.minX) <= 1, abs(point.y-current.frame.minY) <= 1,
-              abs(size.width-current.frame.width) <= 1, abs(size.height-current.frame.height) <= 1,
-              !interrupted() else { return false }
+              let frame = matchingFrame(win, current.frame), !interrupted() else { return false }
+        var point = frame.origin, size = frame.size
         let area = current.area, original = size
         var requested = CGSize(width: min(size.width, area.width), height: min(size.height, area.height))
         let resize = requested != original

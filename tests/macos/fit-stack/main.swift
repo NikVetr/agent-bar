@@ -81,6 +81,25 @@ if selfTest {
     control.setFrame(initial, display: true)
     pump(until: Date().addingTimeInterval(0.8))
     precondition(checks == stopped, "Retired placement received another layout check")
+    // A background app may list its window while hit testing returns no element.
+    layout.needsLayout = nil
+    let frame = CGRect(x: desktop.minX, y: floor(desktop.midY), width: 245, height: 130)
+    let rear = window(7, frame), twin = window(8, frame)
+    precondition(rear.frame == frame && twin.frame == frame, "Fixture frames differ from requested bounds: \(rear.frame), \(twin.frame), \(frame)")
+    let observed = WindowPlacement.Observation(pid: ProcessInfo.processInfo.processIdentifier, id: rear.windowNumber,
+        frame: CGRect(x: frame.minX, y: screen.frame.maxY-frame.maxY, width: frame.width, height: frame.height),
+        area: CGRect(x: desktop.minX+52, y: screen.frame.maxY-desktop.maxY, width: desktop.width-52, height: desktop.height),
+        point: CGPoint(x: -500, y: -500), frontDocument: false)
+    layout.observe([observed])
+    pump(until: Date().addingTimeInterval(0.3))
+    precondition(rear.frame == frame && twin.frame == frame, "An ambiguous window was moved")
+    twin.close()
+    layout.observe([observed])
+    pump(until: Date().addingTimeInterval(0.5))
+    precondition(abs(rear.frame.minX-observed.area.minX) <= 1, "The unique background window was missed")
+    rear.close()
+    print("Background window fitted by frame; identical frames were left alone")
+
 }
 for document in documents + [control] { document.close() }
 let times = arrivals.values.sorted()

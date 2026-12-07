@@ -56,7 +56,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
         "claude": providerIcon("✳\u{FE0E}", color: NSColor(srgbRed: 230/255, green: 161/255, blue: 135/255, alpha: 1)),
         "codex": providerIcon("⌘", color: NSColor(srgbRed: 121/255, green: 207/255, blue: 191/255, alpha: 1))
     ]
-    var providerItems: [String: NSStatusItem] = [:]
+    let menuButton = NSButton()
+    private let nativeControls = NSStackView()
+    private(set) var providerButtons: [String: NSButton] = [:]
     var providerMenus: [String: NSMenu] = [:]
     struct ReviewButton { let item: NSStatusItem; let slot: Int }
     var shortcuts: [String: ReviewButton] = [:]
@@ -88,24 +90,39 @@ final class MenuBar: NSObject, NSMenuDelegate {
         self.file = file
         super.init()
         place(main, name: "AgentBar.Menu", position: 180)
-        main.button?.title = "AB"
-        main.button?.font = .systemFont(ofSize: 13, weight: .semibold)
-        main.button?.setAccessibilityLabel("Agent Bar")
-        main.button?.toolTip = "Agent Bar · Open chats"
-        main.button?.target = self
-        main.button?.action = #selector(showPanelButton(_:))
-        main.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         menu.delegate = self
+        menuButton.title = "AB"
+        menuButton.font = .systemFont(ofSize: 13, weight: .semibold)
+        menuButton.setAccessibilityLabel("Agent Bar")
+        menuButton.toolTip = "Agent Bar · Open chats"
+        menuButton.target = self
+        menuButton.action = #selector(showPanelButton(_:))
+        menuButton.menu = menu
+        menuButton.isBordered = false
+        nativeControls.spacing = 5
+        nativeControls.addArrangedSubview(menuButton)
         for (provider, name) in providers {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            place(item, name: "AgentBar." + name, position: provider == "claude" ? 220 : 260)
-            item.button?.identifier = NSUserInterfaceItemIdentifier(provider)
-            item.button?.image = icons[provider]
-            item.button?.imagePosition = .imageLeading
+            let button = NSButton(title: "?", target: self, action: #selector(selectProvider(_:)))
+            button.isBordered = false
+            button.font = .menuBarFont(ofSize: 0)
+            button.identifier = NSUserInterfaceItemIdentifier(provider)
+            button.image = icons[provider]
+            button.imagePosition = .imageLeading
+            nativeControls.addArrangedSubview(button)
             let list = NSMenu(title: name)
             list.delegate = self
-            providerItems[provider] = item
+            providerButtons[provider] = button
             providerMenus[provider] = list
+        }
+        if let host = main.button {
+            host.title = ""
+            host.setAccessibilityElement(false)
+            host.addSubview(nativeControls)
+            nativeControls.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                nativeControls.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                nativeControls.centerYAnchor.constraint(equalTo: host.centerYAnchor)
+            ])
         }
         settings.register(defaults: ["showDesktopRow": true, "fitWindowsBelowRow": true])
         if edge != .menu { createDesktopRow() }
@@ -178,10 +195,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let tabs = ["windows":"Windows", "mail":"Messages", "tickets":"Tickets", "queues":"Queues", "cluster":"Cluster"]
         let tab = id.hasPrefix("quota.") ? "Quota" : tabs[id] ?? (["working","waiting"].contains(id) ? id : "Chats")
         if panel == nil { panel = Panel(bar: self) }
-        panel?.show(tab, from: anchor, edge: anchor is NSStatusBarButton ? .menu : edge)
+        panel?.show(tab, from: anchor, edge: anchor is NSStatusBarButton || anchor === menuButton ? .menu : edge)
     }
 
-    @objc private func showPanelButton(_ sender: NSStatusBarButton) {
+    @objc private func showPanelButton(_ sender: NSButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
             return
@@ -268,7 +285,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let visible = usesMenuBar
         guard nativeVisibility != visible else { return }
         main.isVisible = visible
-        for item in providerItems.values { item.isVisible = visible }
         for shortcut in shortcuts.values { shortcut.item.isVisible = visible }
         nativeVisibility = visible
         updateNativeIndicators()
@@ -357,24 +373,22 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let onlyQueues = Set(reviews.filter { $0.onlyQueues }.map { $0.chat.key })
         let ready = reviews.map { $0.chat }
         for (provider, name) in providers {
-            guard let item = providerItems[provider], let button = item.button else { continue }
+            guard let button = providerButtons[provider] else { continue }
             let open = Set(rows.filter { $0.provider == provider }.map(\.key)).count
             let pending = ready.filter { $0.provider == provider }
             let count = snapshot == nil ? "?" : "\(pending.count)/\(open)"
             button.title = count
             button.setAccessibilityLabel("\(name), \(pending.count) need review, \(open) open")
             if let chat = pending.first, let data = snapshot {
-                item.menu = nil
-                button.target = self
-                button.action = #selector(openShortcut(_:))
                 button.toolTip = "\(name) · Open oldest review · \(chat.label)"
                 destinations[provider] = Selection(chat: chat, cutoff: data.cutoff)
             } else {
                 destinations.removeValue(forKey: provider)
                 button.toolTip = snapshot == nil ? reason : "\(name) · Show open chats"
-                item.menu = providerMenus[provider]
             }
         }
+
+        main.length = ceil(nativeControls.fittingSize.width) + 8
 
         for key in Set(shortcuts.keys).subtracting(seen) {
             if let shortcut = shortcuts.removeValue(forKey: key) { NSStatusBar.system.removeStatusItem(shortcut.item) }
@@ -425,7 +439,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         updateNativeIndicators()
         if let row = desktopRow {
             let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
-                guard let b = providerItems[provider]?.button else { return nil }
+                guard let b = providerButtons[provider] else { return nil }
                 return DesktopRow.Control(id: provider, title: b.title, help: b.toolTip ?? name, provider: provider)
             }
             let reviews = ready.compactMap { chat -> DesktopRow.Control? in
@@ -503,6 +517,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     @objc func openMenuChat(_ sender: NSMenuItem) {
         if let selection = sender.representedObject as? Selection { open(selection) }
+    }
+
+    @objc private func selectProvider(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        if let selection = destinations[id] { open(selection) }
+        else { providerMenus[id]?.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender) }
     }
 
     @objc func openShortcut(_ sender: NSStatusBarButton) {

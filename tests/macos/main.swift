@@ -106,12 +106,12 @@ let preferences = UserDefaults(suiteName: UUID().uuidString)!
 preferences.set(false, forKey: "fitWindowsBelowRow")
 preferences.set(true, forKey: "queuesExtension")
 let bar = MenuBar(python: command, file: file, settings: preferences, settingsFile: temp.appendingPathComponent("settings.json"), clusterFile: temp.appendingPathComponent("cluster.json"))
-precondition(bar.shortcuts.count == 3 && bar.providerItems.count == 2)
-precondition(bar.main.button?.title == "AB")
-precondition(bar.providerItems["codex"]?.button?.title == "2/2")
-for (provider, item) in bar.providerItems {
-    let icon = item.button!.image!
-    precondition(!icon.isTemplate && item.button!.imagePosition == .imageLeading)
+precondition(bar.shortcuts.count == 3 && bar.providerButtons.count == 2)
+precondition(bar.menuButton.title == "AB")
+precondition(bar.providerButtons["codex"]?.title == "2/2")
+for (provider, item) in bar.providerButtons {
+    let icon = item.image!
+    precondition(!icon.isTemplate && item.imagePosition == .imageLeading)
     let bitmap = NSBitmapImageRep(data: icon.tiffRepresentation!)!
     let hasProviderColor = (0..<bitmap.pixelsWide).contains { x in
         (0..<bitmap.pixelsHigh).contains { y in
@@ -139,9 +139,9 @@ func expectClick(_ key: String) throws {
     precondition(Double(lines[5]) == now)
     try FileManager.default.removeItem(at: args)
 }
-bar.providerItems["codex"]!.button!.performClick(nil)
+bar.providerButtons["codex"]!.performClick(nil)
 try expectClick("older")
-bar.providerItems["claude"]!.button!.performClick(nil)
+bar.providerButtons["claude"]!.performClick(nil)
 try expectClick("other")
 for key in ["first", "older", "other"] {
     bar.shortcuts[key]!.item.button!.performClick(nil)
@@ -153,7 +153,7 @@ bar.desktopRow!.contentView!.layoutSubtreeIfNeeded()
 precondition(stack.frame.width >= bar.desktopRow!.frame.width - 25)
 precondition(controls.allSatisfy { !$0.isHidden && $0.frame.width > 0 })
 precondition(controls.map { $0.identifier!.rawValue } == ["menu", "older", "other", "first", "claude", "codex", "quota.codex", "working", "mail", "tickets", "queues", "windows"])
-precondition(!bar.providerItems["codex"]!.isVisible && !bar.shortcuts["first"]!.item.isVisible)
+precondition(!bar.main.isVisible && !bar.shortcuts["first"]!.item.isVisible)
 precondition(bar.menuForControl("tickets")!.items.last?.title == "Review results")
 precondition(bar.menuForControl("queues")!.items.last?.title == "Shared name · 2/3 finished")
 precondition(bar.menuForControl("quota.codex")!.items.contains { $0.title == "Weekly · 49% left" })
@@ -164,7 +164,19 @@ try expectClick("older")
 controls.first { $0.identifier?.rawValue == "first" }!.performClick(nil)
 try expectClick("first")
 bar.toggleDesktopRow()
-precondition(bar.desktopRow == nil && bar.main.isVisible && bar.providerItems["codex"]!.isVisible && !preferences.bool(forKey: "showDesktopRow"))
+precondition(bar.desktopRow == nil && bar.main.isVisible && !preferences.bool(forKey: "showDesktopRow"))
+let host = bar.main.button!
+host.layoutSubtreeIfNeeded()
+let grouped = [bar.menuButton, bar.providerButtons["claude"]!, bar.providerButtons["codex"]!]
+var previousRight: CGFloat = 0
+for control in grouped {
+    precondition(control.isDescendant(of: host) && control.window === host.window)
+    let rect = control.convert(control.bounds, to: host)
+    precondition(rect.minX >= previousRight && rect.width > 0 && rect.maxX <= host.bounds.width)
+    let center = host.convert(CGPoint(x: rect.midX, y: rect.midY), to: host.superview)
+    precondition(host.hitTest(center) === control)
+    previousRight = rect.maxX
+}
 bar.toggleDesktopRow()
 precondition(bar.desktopRow != nil && preferences.bool(forKey: "showDesktopRow"))
 bar.menu.performActionForItem(at: 0)
@@ -172,25 +184,24 @@ try expectClick("first")
 try writeSnapshot(now, true)
 bar.refresh()
 precondition(bar.shortcuts.isEmpty)
-let codexMenu = bar.providerItems["codex"]!.menu!
+let codexMenu = bar.providerMenus["codex"]!
 bar.menuNeedsUpdate(codexMenu)
 precondition(codexMenu.items.count == 2)
 codexMenu.performActionForItem(at: 1)
 try expectClick("older")
 try writeSnapshot(now, false, empty: true)
 bar.refresh()
-precondition(bar.providerItems["codex"]?.button?.title == "0/0")
-precondition(bar.providerItems["codex"]?.button?.image != nil)
+precondition(bar.providerButtons["codex"]?.title == "0/0")
+precondition(bar.providerButtons["codex"]?.image != nil)
 bar.menuNeedsUpdate(codexMenu)
 precondition(codexMenu.items.first?.title == "No open Codex chats in VS Code")
 try writeSnapshot(now - 60, false)
 bar.refresh()
 precondition(bar.shortcuts.isEmpty && bar.snapshot == nil)
-precondition(bar.providerItems["codex"]?.button?.title == "?")
+precondition(bar.providerButtons["codex"]?.title == "?")
 try writeSnapshot(now, false)
 bar.refresh()
-precondition(bar.providerItems["codex"]?.menu == nil)
-bar.providerItems["codex"]!.button!.performClick(nil)
+bar.providerButtons["codex"]!.performClick(nil)
 try expectClick("older")
 print("Persistent provider counters, per-chat clicks, idle menus, and stale status passed")
 
@@ -213,7 +224,7 @@ for edge in BarPosition.allCases {
         let rest = edge.remaining(desktop)
         precondition(!rest.intersects(strip.frame) && rest.union(strip.frame) == desktop)
         precondition(strip.stack.orientation == (edge.vertical ? .vertical : .horizontal))
-        precondition(!bar.providerItems["claude"]!.isVisible)
+        precondition(!bar.main.isVisible)
         let frames = strip.stack.arrangedSubviews.compactMap { $0 as? NSButton }.map { $0.convert($0.bounds, to: strip.contentView) }
         precondition(frames.allSatisfy { $0.width > 0 && $0.height > 0 && strip.contentView!.bounds.insetBy(dx: -1, dy: -1).contains($0) })
         for (first, second) in zip(frames, frames.dropFirst()) { precondition(!first.intersects(second)) }
@@ -355,7 +366,6 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
             let docs = strip.onScreenWindows().filter { $0[kCGWindowLayer as String] as? Int == 0 }
             return docs.count == 2 && docs.first?[kCGWindowNumber as String] as? Int != coverID
                 && strip.usesMenuBar && strip.ignoresMouseEvents && bar.main.isVisible
-                && bar.providerItems["claude"]!.isVisible
         }
         try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.leaveRoom.rawValue]))
         waitForWindow("The sidebar should return when the window leaves room") {
