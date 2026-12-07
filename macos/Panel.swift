@@ -139,21 +139,29 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
             normal = CGVector(dx: -1, dy: 0)
             base = CGPoint(x: panel.minX, y: point.y)
         }
-        // Draw one continuous outline. At a screen corner only the radius beside the tip shrinks.
-        let transform = CGAffineTransform(a: normal.dy, b: -normal.dx, c: normal.dx, d: normal.dy, tx: base.x, ty: base.y)
+        // In local coordinates the tip points up and the nearer corner lies to its left.
+        var transform = CGAffineTransform(a: normal.dy, b: -normal.dx, c: normal.dx, d: normal.dy, tx: base.x, ty: base.y)
+        if panel.applying(transform.inverted()).midX < 0 { transform = transform.scaledBy(x: -1, y: 1) }
         let rect = panel.applying(transform.inverted())
         let left = rect.minX, right = rect.maxX, bottom = rect.minY
         let x = min(max(0, left + halfWidth), right - halfWidth)
         let local = CGMutablePath()
-        local.move(to: CGPoint(x: x - halfWidth, y: 0))
-        local.addLine(to: CGPoint(x: x, y: depth))
+        local.move(to: CGPoint(x: x, y: depth))
         local.addLine(to: CGPoint(x: x + halfWidth, y: 0))
         local.addArc(tangent1End: CGPoint(x: right, y: 0), tangent2End: CGPoint(x: right, y: bottom),
                      radius: min(radius, right - x - halfWidth))
         local.addArc(tangent1End: CGPoint(x: right, y: bottom), tangent2End: CGPoint(x: left, y: bottom), radius: radius)
         local.addArc(tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: left, y: 0), radius: radius)
-        local.addArc(tangent1End: CGPoint(x: left, y: 0), tangent2End: CGPoint(x: x - halfWidth, y: 0),
-                     radius: min(radius, x - halfWidth - left))
+        let shoulder = CGPoint(x: x - halfWidth, y: 0)
+        if shoulder.x - left <= 1.5 * radius {
+            // Join the wall directly to the flank, tangent to both, without a ledge at the base.
+            local.addLine(to: CGPoint(x: left, y: -radius))
+            local.addCurve(to: CGPoint(x: x - halfWidth * 0.8, y: depth * 0.2),
+                           control1: CGPoint(x: left, y: -radius / 3), control2: shoulder)
+        } else {
+            local.addArc(tangent1End: CGPoint(x: left, y: 0), tangent2End: shoulder, radius: radius)
+            local.addLine(to: shoulder)
+        }
         local.closeSubpath()
         let path = CGMutablePath()
         path.addPath(local, transform: transform)
