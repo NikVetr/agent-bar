@@ -298,6 +298,32 @@ func pointsToSidebar(_ row: DesktopRow) -> Bool {
     let gap = row.edge == .left ? body.minX - anchor.maxX : anchor.minX - body.maxX
     return (0...25).contains(gap) && anchor.midY < body.maxY - 20 && anchor.midY > body.minY + 20
 }
+// Check the silhouette relative to the visible dashboard, including the last two points at the tip.
+func checkDropdownTaper(_ row: DesktopRow) {
+    let window = panel.web.window!
+    let frame = window.contentView!.superview!
+    let path = (frame.layer?.mask as? CAShapeLayer)!.path!
+    let body = frame.convert(panel.web.bounds, from: panel.web)
+    let button = row.menuButton
+    let rect = frame.convert(window.convertFromScreen(row.convertToScreen(button.convert(button.bounds, to: nil))), from: nil)
+    func inside(across: CGFloat, out: CGFloat) -> Bool {
+        let point: CGPoint
+        switch row.edge {
+        case .top: point = CGPoint(x: rect.midX + across, y: body.maxY + out)
+        case .bottom: point = CGPoint(x: rect.midX + across, y: body.minY - out)
+        case .left: point = CGPoint(x: body.minX - out, y: rect.midY + across)
+        case .right: point = CGPoint(x: body.maxX + out, y: rect.midY + across)
+        case .menu: fatalError("Expected a desktop edge")
+        }
+        return path.contains(point)
+    }
+    precondition(inside(across: 0, out: 18) && !inside(across: 0, out: 20))
+    for sign: CGFloat in [-1, 1] {
+        precondition(inside(across: sign * 5, out: 2) && !inside(across: sign * 8, out: 2))
+        precondition(inside(across: sign * 2, out: 10) && !inside(across: sign * 4, out: 10))
+        precondition(!inside(across: sign, out: 17))
+    }
+}
 precondition(panel.web.window?.isVisible != true)
 waitFor("document.querySelector('#content article') ? 'ready' : ''", "ready")
 menuButton.performClick(nil)
@@ -457,6 +483,7 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
     waitForWindow("The \(edge) bar should open the dropdown above the test window") {
         appearsAbove(strip.windowNumber, coverID) && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
+    checkDropdownTaper(strip)
     if edge.vertical { precondition(pointsToSidebar(strip), "Dropdown must point sideways to AB") }
 }
 print("All four edges stayed above ordinary windows. Native full screen hid the bar and restored it on exit.")

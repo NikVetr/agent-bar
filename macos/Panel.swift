@@ -6,6 +6,8 @@ import WebKit
 final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     private static let preferredSize = NSSize(width: 690, height: 620)
     private let popover = NSPopover()
+    private let surface = NSView(frame: NSRect(origin: .zero, size: preferredSize))
+    private static let shoulderInset: CGFloat = 10
     let web: WKWebView
     private let assets: URL
     private weak var bar: MenuBar?
@@ -14,6 +16,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     private weak var pointerAnchor: NSView?
     private weak var pointerWindow: NSWindow?
     private let pointerMask = CAShapeLayer()
+    private let outlineStroke = CAShapeLayer()
 
     init(bar: MenuBar) {
         self.bar = bar
@@ -31,7 +34,11 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         }
         web.underPageBackgroundColor = .clear
         let view = NSViewController()
-        view.view = web
+        web.autoresizingMask = [.width, .height]
+        surface.wantsLayer = true
+        surface.layer?.masksToBounds = false
+        surface.addSubview(web)
+        view.view = surface
         popover.contentViewController = view
         popover.behavior = .transient
         popover.animates = false
@@ -56,7 +63,11 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
 
     private func attach(to button: NSView, edge: BarPosition) {
         let size = button.window?.screen?.visibleFrame.size ?? NSSize(width: 900, height: 800)
-        popover.contentSize = NSSize(width: min(Self.preferredSize.width, size.width-40), height: min(Self.preferredSize.height, size.height-60))
+        // Reserve the pointer shoulder outside the dashboard's normal content area.
+        popover.contentSize = NSSize(
+            width: min(Self.preferredSize.width + (edge.vertical ? Self.shoulderInset : 0), size.width - 40),
+            height: min(Self.preferredSize.height + (edge.vertical ? 0 : Self.shoulderInset), size.height - 60)
+        )
         let side: NSRectEdge
         switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
@@ -69,51 +80,84 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         taperPointer()
     }
 
-    // Trim the native chevron to a point. AppKit still positions, shades and dismisses the popover.
+    // AppKit positions and dismisses the popover. Shape its glass and inset the dashboard on the side facing the button.
     @objc private func taperPointer() {
         guard let anchor = pointerAnchor, let source = anchor.window, let window = web.window,
-              let frame = web.superview else { return }
-        let body = frame.convert(web.bounds, from: web)
+              let frame = surface.superview else { return }
+        let body = frame.convert(surface.bounds, from: surface)
         let center = CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)
         let point = frame.convert(window.convertPoint(fromScreen: source.convertPoint(toScreen: anchor.convert(center, to: nil))), from: nil)
         let bounds = frame.bounds
         // AppKit can flip the requested edge when the button is near a screen corner.
-        let sides: [(distance: CGFloat, base: CGPoint, normal: CGVector)] = [
-            (point.y - body.maxY, CGPoint(x: point.x, y: body.maxY + 1), CGVector(dx: 0, dy: 1)),
-            (body.minY - point.y, CGPoint(x: point.x, y: body.minY - 1), CGVector(dx: 0, dy: -1)),
-            (point.x - body.maxX, CGPoint(x: body.maxX + 1, y: point.y), CGVector(dx: 1, dy: 0)),
-            (body.minX - point.x, CGPoint(x: body.minX - 1, y: point.y), CGVector(dx: -1, dy: 0)),
-        ]
-        guard let side = sides.max(by: { $0.distance < $1.distance }), side.distance > 0 else {
+        let sides: [(CGFloat, CGRectEdge)] = [(point.y - body.maxY, .maxYEdge), (body.minY - point.y, .minYEdge),
+                                             (point.x - body.maxX, .maxXEdge), (body.minX - point.x, .minXEdge)]
+        guard let (distance, edge) = sides.max(by: { $0.0 < $1.0 }), distance > 0 else {
             if frame.layer?.mask === pointerMask { frame.layer?.mask = nil }
+            outlineStroke.removeFromSuperlayer()
+            web.frame = surface.bounds
             return
         }
-        let base = side.base, normal = side.normal
-        func tipPoint(across: CGFloat, out: CGFloat) -> CGPoint {
-            CGPoint(x: base.x + across * normal.dy + out * normal.dx,
-                    y: base.y - across * normal.dx + out * normal.dy)
-        }
-        // Clip only the small patch around the native arrow. Leave the body's rim and shadow intact.
-        let path = CGMutablePath()
-        path.addRect(bounds)
-        for sign: CGFloat in [-1, 1] {
-            path.move(to: tipPoint(across: 0, out: 9))
-            path.addLine(to: tipPoint(across: sign * 11, out: 0))
-            path.addLine(to: tipPoint(across: sign * 25, out: 0))
-            path.addLine(to: tipPoint(across: sign * 25, out: 25))
-            path.addLine(to: tipPoint(across: 0, out: 25))
-            path.closeSubpath()
-        }
+        // Recess the shoulder so there is room for a long, narrow pointer inside AppKit's window.
+        let panel = body.divided(atDistance: Self.shoulderInset, from: edge).remainder
+        web.frame = surface.convert(panel, from: frame)
+        let path = Self.outline(for: panel, pointingTo: point, on: edge)
         frame.wantsLayer = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pointerMask.contentsScale = window.backingScaleFactor
         pointerMask.frame = bounds
-        pointerMask.fillRule = .evenOdd
         pointerMask.path = path
         frame.layer?.mask = pointerMask
+        outlineStroke.frame = surface.convert(bounds, from: frame)
+        outlineStroke.contentsScale = window.backingScaleFactor
+        outlineStroke.fillColor = nil
+        outlineStroke.strokeColor = NSColor.white.withAlphaComponent(0.40).cgColor
+        outlineStroke.lineWidth = 2 / window.backingScaleFactor
+        outlineStroke.path = path
+        if outlineStroke.superlayer !== surface.layer { surface.layer?.addSublayer(outlineStroke) }
         CATransaction.commit()
         window.invalidateShadow()
+    }
+
+    private static func outline(for panel: CGRect, pointingTo point: CGPoint, on edge: CGRectEdge) -> CGPath {
+        let radius: CGFloat = 13
+        let halfWidth: CGFloat = 7
+        let depth = shoulderInset + 9
+        let normal: CGVector
+        let base: CGPoint
+        switch edge {
+        case .maxYEdge:
+            normal = CGVector(dx: 0, dy: 1)
+            base = CGPoint(x: point.x, y: panel.maxY)
+        case .minYEdge:
+            normal = CGVector(dx: 0, dy: -1)
+            base = CGPoint(x: point.x, y: panel.minY)
+        case .maxXEdge:
+            normal = CGVector(dx: 1, dy: 0)
+            base = CGPoint(x: panel.maxX, y: point.y)
+        case .minXEdge:
+            normal = CGVector(dx: -1, dy: 0)
+            base = CGPoint(x: panel.minX, y: point.y)
+        }
+        // Draw one continuous outline. At a screen corner only the radius beside the tip shrinks.
+        let transform = CGAffineTransform(a: normal.dy, b: -normal.dx, c: normal.dx, d: normal.dy, tx: base.x, ty: base.y)
+        let rect = panel.applying(transform.inverted())
+        let left = rect.minX, right = rect.maxX, bottom = rect.minY
+        let x = min(max(0, left + halfWidth), right - halfWidth)
+        let local = CGMutablePath()
+        local.move(to: CGPoint(x: x - halfWidth, y: 0))
+        local.addLine(to: CGPoint(x: x, y: depth))
+        local.addLine(to: CGPoint(x: x + halfWidth, y: 0))
+        local.addArc(tangent1End: CGPoint(x: right, y: 0), tangent2End: CGPoint(x: right, y: bottom),
+                     radius: min(radius, right - x - halfWidth))
+        local.addArc(tangent1End: CGPoint(x: right, y: bottom), tangent2End: CGPoint(x: left, y: bottom), radius: radius)
+        local.addArc(tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: left, y: 0), radius: radius)
+        local.addArc(tangent1End: CGPoint(x: left, y: 0), tangent2End: CGPoint(x: x - halfWidth, y: 0),
+                     radius: min(radius, x - halfWidth - left))
+        local.closeSubpath()
+        let path = CGMutablePath()
+        path.addPath(local, transform: transform)
+        return path
     }
 
     func refreshIfOpen() {
