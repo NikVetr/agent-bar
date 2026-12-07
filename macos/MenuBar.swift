@@ -143,7 +143,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func createDesktopRow() {
         let row = DesktopRow(edge: edge)
         row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
-        row.placement.didFit = { [weak self] in self?.refreshPlacement() }
+        row.placement.needsLayout = { [weak self] in self?.refreshPlacement() }
         row.selected = { [weak self] id, button, secondary in
             guard let self else { return }
             if let selection = self.destinations[id] { self.open(selection, markReviewed: secondary && self.shortcuts[id] != nil) }

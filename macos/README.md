@@ -6,7 +6,7 @@ Open **Agent Bar.app** and click **AB**. The dropdown has Chats, Git, Messages, 
 
 The left and right sidebars are 52 points wide. The first time you use a screen edge with window fitting on, Agent Bar offers to open **Privacy & Security → Accessibility**. Turn on **Agent Bar** there to let it move and resize windows. If you choose **Not Now**, you can open the same pane later from **AB → Settings → Window layout**.
 
-With fitting on, Agent Bar moves or resizes windows that overlap the selected edge, including stacked windows. The controls use the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
+With fitting on, Agent Bar moves or resizes windows that overlap the selected edge, including stacked windows. It listens for the active app to open, move or resize a window. A periodic check catches background windows and apps that omit those notifications. The controls use the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
 
 Under **Settings → Review buttons**, choose which events get a shortcut. A quota stop counts as a usage limit. When finished queues are the only selected reason, the shortcut has an outline and a queue count. Right-click a project shortcut to mark its chat reviewed.
 

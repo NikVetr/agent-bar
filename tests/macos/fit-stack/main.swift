@@ -40,7 +40,7 @@ func checkStack() {
     layout.observe(candidates)
 }
 if selfTest {
-    layout.didFit = checkStack
+    layout.needsLayout = checkStack
     checkStack()
 }
 var arrivals: [Int: Double] = [:]
@@ -56,6 +56,32 @@ while arrivals.count < documents.count && ProcessInfo.processInfo.systemUptime -
     }
 }
 let untouched = control.frame == initial
+if selfTest {
+    var checks = 0
+    layout.needsLayout = { checks += 1 }
+    layout.watch(ProcessInfo.processInfo.processIdentifier)
+    func pump(until end: Date) {
+        while end.timeIntervalSinceNow > 0 {
+            if let event = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true) {
+                app.sendEvent(event)
+            }
+            app.updateWindows()
+        }
+    }
+    pump(until: Date().addingTimeInterval(0.6))
+    let before = checks
+    let moved = Date()
+    control.setFrameOrigin(CGPoint(x: initial.minX + 20, y: initial.minY))
+    while checks == before && Date().timeIntervalSince(moved) < 1.8 { pump(until: Date().addingTimeInterval(0.01)) }
+    precondition(checks > before, "Window move did not trigger a layout check")
+    print("Window move triggered a layout check in", String(format: "%.2f s", Date().timeIntervalSince(moved)))
+    layout.watch(nil)
+    pump(until: Date().addingTimeInterval(0.15))
+    let stopped = checks
+    control.setFrame(initial, display: true)
+    pump(until: Date().addingTimeInterval(0.8))
+    precondition(checks == stopped, "Retired placement received another layout check")
+}
 for document in documents + [control] { document.close() }
 let times = arrivals.values.sorted()
 print("Windows fitted: \(times.count)/\(documents.count), seconds:", times.map { String(format: "%.2f", $0) }.joined(separator: ", "))

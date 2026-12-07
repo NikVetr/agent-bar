@@ -18,7 +18,10 @@ final class WindowPlacement {
     private let workers: OperationQueue
     private var batches: [pid_t: Batch] = [:]
     private var checkScheduled = false
-    var didFit: (() -> Void)?
+    private var observedPID: pid_t?
+    private var observer: AXObserver?
+    private let registration = DispatchQueue(label: "AgentBar.window-notifications", qos: .utility)
+    var needsLayout: (() -> Void)?
     var enabled = false
 
     init(workers: OperationQueue) { self.workers = workers }
@@ -36,6 +39,40 @@ final class WindowPlacement {
         if NSWorkspace.shared.open(pane) { return }
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+    }
+
+    // Observe the foreground app once per activation. Background windows and apps that
+    // omit AX notifications are still covered by the regular desktop refresh.
+    func watch(_ pid: pid_t?) {
+        guard pid != observedPID else { return }
+        if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
+        observer = nil
+        observedPID = pid
+        guard let pid else { return }
+        registration.async { [weak self] in
+            guard let self else { return }
+            var result: AXObserver?
+            let status = AXObserverCreate(pid, { _, _, _, context in
+                guard let context else { return }
+                Unmanaged<WindowPlacement>.fromOpaque(context).takeUnretainedValue().scheduleCheck()
+            }, &result)
+            guard status == .success, let result else { return }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            for name in [kAXWindowCreatedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification] {
+                _ = AXObserverAddNotification(result, app, name as CFString, context)
+            }
+            DispatchQueue.main.async {
+                guard self.observedPID == pid, self.observer == nil else { return }
+                self.observer = result
+                CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(result), .commonModes)
+            }
+        }
+    }
+
+    deinit {
+        if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
     }
 
     func reset() {
@@ -78,10 +115,10 @@ final class WindowPlacement {
     private func scheduleCheck() {
         guard !checkScheduled else { return }
         checkScheduled = true
-        // Coalesce replies and let WindowServer publish the new frames before checking the edge.
+        // Let WindowServer publish the frames and coalesce a burst of moves into one check.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.checkScheduled = false
-            self?.didFit?()
+            self?.needsLayout?()
         }
     }
 

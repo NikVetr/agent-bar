@@ -72,6 +72,7 @@ final class DesktopRow: NSPanel {
     }
 
     func retire() {
+        placement.watch(nil)
         placement.reset()
         orderOut(nil)
     }
@@ -161,6 +162,7 @@ final class DesktopRow: NSPanel {
         // AppKit keeps the bar on ordinary Spaces when another app enters native full screen.
         // Keep the panel in its Space while transparent so we can detect returning to the desktop.
         guard isOnActiveSpace, placement.enabled else {
+            placement.watch(nil)
             placement.reset()
             useMenuBar(false)
             return
@@ -172,6 +174,9 @@ final class DesktopRow: NSPanel {
         let screenFrame = quartz(primary.frame)
         let available = quartz(edge.remaining(desktop))
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        let trusted = AXIsProcessTrusted()
+        let activePID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        placement.watch(trusted && activePID != ownPID ? activePID : nil)
         let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
         var firstDocument = true
         var overlapsEdge = false
@@ -196,7 +201,7 @@ final class DesktopRow: NSPanel {
             if layer == 0 { firstDocument = false }
         }
         useMenuBar(overlapsEdge)
-        if !candidates.isEmpty, AXIsProcessTrusted() { placement.observe(candidates) }
+        if !candidates.isEmpty, trusted { placement.observe(candidates) }
         else { placement.reset() }
     }
 }
