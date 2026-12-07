@@ -170,6 +170,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     private func createDesktopRow() {
         let row = DesktopRow(edge: edge)
+        row.setBackground(barBackground)
         row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
         row.placement.needsLayout = { [weak self] in self?.refreshPlacement() }
         row.selected = { [weak self] id, button, secondary in
@@ -226,10 +227,20 @@ final class MenuBar: NSObject, NSMenuDelegate {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rota/queue-progress.tsv")
     }
 
+    private var barBackground: BarBackground {
+        (settings.dictionary(forKey: "barBackground") as? [String:String]).flatMap(BarBackground.init) ?? BarBackground()
+    }
+
+    func setBackground(_ background: BarBackground) {
+        settings.set(background.settings, forKey: "barBackground")
+        desktopRow?.setBackground(background)
+        refreshPlacement()
+    }
+
     func panelSettings() -> [String:Any] {
         let collector = collectorSettings
         let reasons = collector["quickReasons"] as? [String]
-        return ["position":edge.rawValue, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
+        return ["position":edge.rawValue, "barBackground":barBackground.settings, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
                 "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector,
                 "reviewEvents":Chat.reviewReasons, "quickReasons":reasons ?? Chat.defaultReasons,
                 "display":desktopRow?.screen?.localizedName ?? NSScreen.screens.first?.localizedName ?? "Main display",

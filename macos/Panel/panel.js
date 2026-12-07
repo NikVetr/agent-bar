@@ -919,6 +919,37 @@ views.Settings = async (parent) => {
             ),
         );
     }
+    if (settings.position !== 'menu' && settings.barBackground) {
+        const paint = settings.barBackground;
+        const controls = row(pos, 'Bar background', 'Choose Wallpaper or a color to cover desktop icons beneath the bar.');
+        const colors = node('div', null, 'bar-colors');
+        const mode = select('Bar background', [
+            ['automatic', 'Automatic'], ['wallpaper', 'Wallpaper'], ['solid', 'Solid color'], ['gradient', 'Gradient'],
+        ], paint.mode, async () => {
+            try {
+                await rpc('barBackground', mode.value, first.value, last.value);
+                await load();
+            } catch (error) { notice(String(error)); mode.value = paint.mode; }
+        });
+        function swatch(label, value) {
+            const wrap = node('label', label);
+            const input = node('input');
+            input.type = 'color';
+            input.value = value;
+            input.onchange = async () => {
+                try { await rpc('barBackground', mode.value, first.value, last.value); }
+                catch (error) { notice(String(error)); await load(); }
+            };
+            wrap.append(input);
+            colors.append(wrap);
+            return input;
+        }
+        const first = swatch(paint.mode === 'gradient' ? 'From' : 'Color', paint.start);
+        const last = swatch('To', paint.end);
+        last.parentElement.hidden = paint.mode !== 'gradient';
+        colors.hidden = !['solid', 'gradient'].includes(paint.mode);
+        controls.append(mode, colors);
+    }
     const ext = section(parent, 'Optional extensions');
     for (const [key, label] of [
         ['queues', 'Queues'],

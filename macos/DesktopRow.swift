@@ -43,6 +43,7 @@ final class DesktopRow: NSPanel {
         contentView = surface
         backdrop.frame = surface.bounds
         backdrop.autoresizingMask = [.width, .height]
+        backdrop.vertical = edge.vertical
         surface.addSubview(backdrop)
         stack.orientation = edge.vertical ? .vertical : .horizontal
         stack.alignment = edge.vertical ? .centerX : .centerY
@@ -67,17 +68,37 @@ final class DesktopRow: NSPanel {
         setAccessibilityLabel("Agent Bar controls")
     }
 
+    func setBackground(_ style: BarBackground) {
+        guard style != backdrop.style else { return }
+        backdrop.style = style
+        restyleControls()
+    }
+
     func matchMenuAppearance(_ appearance: NSAppearance) {
         let light = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         guard light != lightInk else { return }
         lightInk = light
-        activity.textColor = light ? .white : .black
-        for case let button as NSButton in stack.arrangedSubviews { styleMenuButton(button) }
+        restyleControls()
     }
 
-    private func styleMenuButton(_ button: NSButton) {
-        guard let lightInk else { return }
-        let ink: NSColor = lightInk ? .white : .black
+    private func restyleControls() {
+        contentView?.layoutSubtreeIfNeeded()
+        func ink(_ view: NSView) -> NSColor? {
+            let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: backdrop)
+            return backdrop.ink(at: point) ?? lightInk.map { $0 ? .white : .black }
+        }
+        if activity.superview != nil { activity.textColor = ink(activity) ?? .secondaryLabelColor }
+        for case let button as NSButton in stack.arrangedSubviews {
+            styleMenuButton(button, ink: ink(button))
+        }
+    }
+
+    private func styleMenuButton(_ button: NSButton, ink: NSColor?) {
+        guard let ink else {
+            button.contentTintColor = nil
+            button.attributedTitle = NSAttributedString(string: button.title)
+            return
+        }
         button.contentTintColor = ink
         button.attributedTitle = NSAttributedString(string: button.title, attributes: [
             .foregroundColor: ink, .font: button.font ?? NSFont.menuBarFont(ofSize: 0)
@@ -135,7 +156,6 @@ final class DesktopRow: NSPanel {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             button.widthAnchor.constraint(lessThanOrEqualToConstant: BarPosition.sidebarWidth - 6).isActive = true
         }
-        styleMenuButton(button)
         return button
     }
 
@@ -163,6 +183,7 @@ final class DesktopRow: NSPanel {
         }
         for provider in providers { stack.addArrangedSubview(provider) }
         lastLength = edge.vertical ? frame.height : frame.width
+        restyleControls()
     }
 
     @objc private func choose(_ sender: NSButton) {
@@ -179,7 +200,7 @@ final class DesktopRow: NSPanel {
         if frame != rect { setFrame(rect, display: true) }
         // Fitting exposes the real desktop under the top row. A pinned row still needs
         // a backing so window content cannot show through its controls.
-        backdrop.isHidden = edge == .top && placement.enabled
+        backdrop.isHidden = backdrop.style.mode == .automatic && edge == .top && placement.enabled
         if !backdrop.isHidden { backdrop.update(screen: primary) }
         if lastLength != (edge.vertical ? rect.height : rect.width) { layoutControls() }
 

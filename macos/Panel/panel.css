@@ -222,6 +222,25 @@ main[data-view='Settings'] article .actions {
     justify-content: flex-end;
     margin: 0;
 }
+.bar-colors,
+.bar-colors label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+.bar-colors input {
+    width: 32px;
+    height: 24px;
+    padding: 1px;
+}
+@media (max-width: 520px) {
+    main[data-view='Settings'] article:has(.bar-colors) .actions {
+        grid-column: 1 / -1;
+        grid-row: auto;
+        justify-content: flex-start;
+        margin-top: 4px;
+    }
+}
 .placements {
     display: flex;
     gap: 5px;

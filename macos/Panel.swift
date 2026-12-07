@@ -11,6 +11,9 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     private weak var bar: MenuBar?
     private var tab = "Chats"
     private var loaded = false
+    private weak var pointerAnchor: NSView?
+    private weak var pointerWindow: NSWindow?
+    private let pointerMask = CAShapeLayer()
 
     init(bar: MenuBar) {
         self.bar = bar
@@ -43,8 +46,62 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         let side: NSRectEdge
         switch edge { case .left: side = .maxX; case .right: side = .minX; case .bottom: side = .maxY; default: side = .minY }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: side)
+        pointerAnchor = button
+        if let window = web.window, pointerWindow !== window {
+            if let old = pointerWindow { NotificationCenter.default.removeObserver(self, name: NSWindow.didMoveNotification, object: old) }
+            pointerWindow = window
+            NotificationCenter.default.addObserver(self, selector: #selector(taperPointer), name: NSWindow.didMoveNotification, object: window)
+        }
+        taperPointer()
         if loaded { selectTab() }
         else if !web.isLoading { web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets) }
+    }
+
+    // Trim the native chevron to a point. AppKit still positions, shades and dismisses the popover.
+    @objc private func taperPointer() {
+        guard let anchor = pointerAnchor, let source = anchor.window, let window = web.window,
+              let frame = web.superview else { return }
+        let body = frame.convert(web.bounds, from: web)
+        let center = CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)
+        let point = frame.convert(window.convertPoint(fromScreen: source.convertPoint(toScreen: anchor.convert(center, to: nil))), from: nil)
+        let bounds = frame.bounds
+        // AppKit can flip the requested edge when the button is near a screen corner.
+        let sides: [(distance: CGFloat, base: CGPoint, normal: CGVector)] = [
+            (point.y - body.maxY, CGPoint(x: point.x, y: body.maxY + 1), CGVector(dx: 0, dy: 1)),
+            (body.minY - point.y, CGPoint(x: point.x, y: body.minY - 1), CGVector(dx: 0, dy: -1)),
+            (point.x - body.maxX, CGPoint(x: body.maxX + 1, y: point.y), CGVector(dx: 1, dy: 0)),
+            (body.minX - point.x, CGPoint(x: body.minX - 1, y: point.y), CGVector(dx: -1, dy: 0)),
+        ]
+        guard let side = sides.max(by: { $0.distance < $1.distance }), side.distance > 0 else {
+            if frame.layer?.mask === pointerMask { frame.layer?.mask = nil }
+            return
+        }
+        let base = side.base, normal = side.normal
+        func tipPoint(across: CGFloat, out: CGFloat) -> CGPoint {
+            CGPoint(x: base.x + across * normal.dy + out * normal.dx,
+                    y: base.y - across * normal.dx + out * normal.dy)
+        }
+        // Clip only the small patch around the native arrow. Leave the body's rim and shadow intact.
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        for sign: CGFloat in [-1, 1] {
+            path.move(to: tipPoint(across: 0, out: 9))
+            path.addLine(to: tipPoint(across: sign * 11, out: 0))
+            path.addLine(to: tipPoint(across: sign * 25, out: 0))
+            path.addLine(to: tipPoint(across: sign * 25, out: 25))
+            path.addLine(to: tipPoint(across: 0, out: 25))
+            path.closeSubpath()
+        }
+        frame.wantsLayer = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pointerMask.contentsScale = window.backingScaleFactor
+        pointerMask.frame = bounds
+        pointerMask.fillRule = .evenOdd
+        pointerMask.path = path
+        frame.layer?.mask = pointerMask
+        CATransaction.commit()
+        window.invalidateShadow()
     }
 
     func refreshIfOpen() {
@@ -88,6 +145,12 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 else if args == ["read","cluster"], bar.clusterEnabled {
                     replyHandler(try JSONSerialization.jsonObject(with: Data(contentsOf: bar.clusterSource)),nil)
                 } else { replyHandler(nil,"Data source unavailable") }
+            case "barBackground":
+                guard args.count == 4, let background = BarBackground(["mode":args[1],"start":args[2],"end":args[3]]) else {
+                    replyHandler(nil,"Invalid bar background"); return
+                }
+                bar.setBackground(background)
+                replyHandler(background.settings,nil)
             case "position":
                 guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }
                 popover.close()

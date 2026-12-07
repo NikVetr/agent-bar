@@ -230,6 +230,25 @@ for edge in BarPosition.allCases {
             for x in [1, pixels.pixelsWide / 2, pixels.pixelsWide - 2] {
                 precondition(pixels.colorAt(x: x, y: 1)?.alphaComponent == 0, "The row paints across the desktop")
             }
+            let background = backing as! RowBackground
+            for mode in ["wallpaper", "solid", "gradient"] {
+                let style = BarBackground(["mode":mode, "start":"#000000", "end":"#FFFFFF"])!
+                strip.setBackground(style)
+                strip.placeOnDesktop()
+                precondition(!background.isHidden)
+                let sample = background.bitmapImageRepForCachingDisplay(in: background.bounds)!
+                background.cacheDisplay(in: background.bounds, to: sample)
+                let left = sample.colorAt(x: 2, y: 1)!.usingColorSpace(.sRGB)!
+                let right = sample.colorAt(x: sample.pixelsWide - 3, y: 1)!.usingColorSpace(.sRGB)!
+                precondition(left.alphaComponent == 1 && right.alphaComponent == 1)
+                if mode != "wallpaper" {
+                    precondition(left.redComponent < 0.02)
+                    precondition(mode == "gradient" ? right.redComponent > 0.98 : right.redComponent < 0.02)
+                    precondition(background.ink(at: .zero) == .white)
+                    precondition(background.ink(at: NSPoint(x: background.bounds.maxX, y: 0)) == (mode == "gradient" ? .black : .white))
+                }
+            }
+            strip.setBackground(BarBackground())
             strip.placement.enabled = false
             strip.onScreenWindows = windows
             strip.placeOnDesktop()
@@ -289,11 +308,22 @@ while cornerAlpha == nil && Date() < snapshotDeadline { RunLoop.main.run(until: 
 precondition(cornerAlpha == 0, "The dashboard canvas hides the native popover material")
 _ = evaluate("document.getElementById('prefs').click()")
 waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "top")
+let backgroundSelect = "document.querySelector('select[aria-label=\"Bar background\"]')"
+_ = evaluate("var mode = \(backgroundSelect); mode.value = 'gradient'; mode.dispatchEvent(new Event('change'))")
+waitFor("String(document.querySelectorAll('.bar-colors label:not([hidden])').length)", "2")
+waitFor("document.querySelector('.bar-colors:not([hidden]) input')?.parentElement.textContent", "From")
+_ = evaluate("var swatch = document.querySelector('.bar-colors input'); swatch.value = '#ff9900'; swatch.onchange().then(() => window.colorSaved = 'yes'); void 0")
+waitFor("window.colorSaved", "yes")
+precondition(preferences.dictionary(forKey: "barBackground")?["start"] as? String == "#ff9900")
 _ = evaluate("document.querySelector('[data-position=top]').click()")
 waitFor("document.querySelector('[data-position=top][aria-pressed=true]')?.textContent", "Top row")
 _ = evaluate("document.querySelector('[data-position=right]').click()")
 waitFor("document.querySelector('[data-position=right][aria-pressed=true]')?.textContent", "Right")
 precondition(bar.position == .right && panel.web.window?.isVisible == true)
+waitFor("document.querySelector('.bar-colors input')?.value", "#ff9900")
+let sidebarBackground = bar.desktopRow!.contentView!.subviews.compactMap { $0 as? RowBackground }.first!
+precondition(sidebarBackground.vertical && sidebarBackground.style.mode == .gradient)
+precondition(BarBackground(["mode":"solid", "start":"oops", "end":"#ffffff"]) == nil)
 print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")
 
 // A malformed entry must not hide a healthy chat. A limit counts as its own
