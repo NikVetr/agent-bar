@@ -3642,8 +3642,12 @@ class Tracker {
         // The Cluster tab heads the dropdown with the cluster's own totals, which _updateCluster fills in.
         const clusterView = !page && this._view === 'cluster';
         this._clusterHeader = null;
-        heading.add_child(new St.Label({text: {settings: 'Settings', help: 'Guide'}[page] || (clusterView ? 'Cluster' : 'Agents'),
-            style_class: 'tracker-heading-title'}));
+        const title = new St.BoxLayout({style_class: 'tracker-heading-title'});
+        const logo = Main.extensionManager.lookup(UUID).dir.get_child('agent-bar-symbolic.svg');
+        title.add_child(new St.Icon({gicon: new Gio.FileIcon({file: logo}), icon_size: 26, y_align: Clutter.ActorAlign.CENTER}));
+        title.add_child(new St.Label({text: {settings: 'Settings', help: 'Guide'}[page] || (clusterView ? 'Cluster' : 'Agents'),
+            y_align: Clutter.ActorAlign.CENTER}));
+        heading.add_child(title);
         const subtitle = new St.Label({style_class: 'tracker-detail', text: page === 'settings' ? `Saved to ${CONFIG.replace(GLib.get_home_dir(), '~')}`
             : page === 'help' ? 'What the top bar and this menu show'
                 : snapshot ? `${new Set(snapshot.rows.map(row => row.key)).size} chats open · ${snapshot.windows.length} windows` : 'Waiting for the agent-bar service'});

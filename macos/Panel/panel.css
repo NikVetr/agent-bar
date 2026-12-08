@@ -54,7 +54,14 @@ header {
     padding-block: 12px 9px;
     flex-wrap: wrap;
 }
+header picture,
+header picture img {
+    display: block;
+}
 header strong {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
     font-size: 17px;
     letter-spacing: -0.025em;
     font-weight: 650;

@@ -27,10 +27,12 @@ def build(python: Path, output: Path) -> None:
             plistlib.dump({
                 'CFBundleIdentifier': 'dev.vetr.agent-bar.prototype', 'CFBundleName': 'Agent Bar',
                 'CFBundleExecutable': executable.name, 'CFBundlePackageType': 'APPL',
+                'CFBundleIconFile': 'AgentBar.icns',
                 'CFBundleShortVersionString': version, 'CFBundleVersion': '1', 'LSUIElement': True,
                 'AgentBarPython': str(python),
             }, stream)
         shutil.copytree(source / 'Panel', contents / 'Resources/Panel', ignore=shutil.ignore_patterns('*.d.ts'))
+        shutil.copyfile(source / 'AgentBar.icns', contents / 'Resources/AgentBar.icns')
         subprocess.run(['xcrun', 'swiftc', '-j', '1', *sorted(source.glob('*.swift')), '-o', executable], check=True)
         subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)
         subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
