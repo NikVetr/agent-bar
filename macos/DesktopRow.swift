@@ -23,7 +23,7 @@ final class DesktopRow: NSPanel {
     private var lightInk: Bool?
     private var lastLength: CGFloat = -1
     var selected: ((String, NSButton, Bool) -> Void)?
-    private(set) lazy var menuButton = button(Control(id: "menu", title: "AB", help: "Agent Bar · Show all chats"))
+    private(set) lazy var menuButton = PanelButton(target: self, action: #selector(choose(_:)))
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -96,12 +96,16 @@ final class DesktopRow: NSPanel {
     }
 
     private func styleMenuButton(_ button: NSButton, ink: NSColor?) {
-        guard let ink else {
-            button.contentTintColor = nil
-            button.attributedTitle = NSAttributedString(string: button.title)
+        if let logo = button as? PanelButton {
+            logo.barTint = ink
             return
         }
         button.contentTintColor = ink
+        guard !button.title.isEmpty else { return }
+        guard let ink else {
+            button.attributedTitle = NSAttributedString(string: button.title)
+            return
+        }
         button.attributedTitle = NSAttributedString(string: button.title, attributes: [
             .foregroundColor: ink, .font: button.font ?? NSFont.menuBarFont(ofSize: 0)
         ])

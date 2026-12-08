@@ -2,6 +2,48 @@ import AppKit
 import Darwin
 import WebKit
 
+final class PanelButton: NSButton {
+    var barTint: NSColor? { didSet { updateLogo() } }
+
+    convenience init(target: AnyObject, action: Selector) {
+        self.init(frame: .zero)
+        self.target = target
+        self.action = action
+        identifier = NSUserInterfaceItemIdentifier("menu")
+        title = ""
+        updateLogo()
+        imagePosition = .imageOnly
+        isBordered = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setAccessibilityLabel("Agent Bar")
+        toolTip = "Agent Bar · Open chats"
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLogo()
+    }
+
+    private func updateLogo() {
+        let white = barTint.map { $0 == .white } ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let logo = white ? Self.whiteLogo : Self.blackLogo
+        if image !== logo { image = logo }
+    }
+
+    private static let whiteLogo: NSImage = {
+        let url = Panel.assets.appendingPathComponent("agent-bar-white.svg")
+        guard let icon = NSImage(contentsOf: url) else { preconditionFailure("Cannot load Agent Bar logo at \(url.path)") }
+        icon.size = NSSize(width: 22, height: 22)
+        return icon
+    }()
+    private static let blackLogo = NSImage(size: whiteLogo.size, flipped: false) { bounds in
+        whiteLogo.draw(in: bounds)
+        NSColor.black.setFill()
+        bounds.fill(using: .sourceIn)
+        return true
+    }
+}
+
 /// The popover loads only bundled assets. User content reaches WebKit as JSON, never as JavaScript source.
 final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     private static let preferredSize = NSSize(width: 690, height: 620)
@@ -9,7 +51,8 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     private let surface = NSView(frame: NSRect(origin: .zero, size: preferredSize))
     private static let shoulderInset: CGFloat = 10
     let web: WKWebView
-    private let assets: URL
+    fileprivate static let assets = Bundle.main.url(forResource: "Panel", withExtension: nil)
+        ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Panel")
     private weak var bar: MenuBar?
     private var tab = "Chats"
     private var loaded = false
@@ -20,8 +63,6 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
 
     init(bar: MenuBar) {
         self.bar = bar
-        let development = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Panel")
-        assets = Bundle.main.url(forResource: "Panel", withExtension: nil) ?? development
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         web = WKWebView(frame: NSRect(origin: .zero, size: Self.preferredSize), configuration: configuration)
@@ -42,7 +83,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         popover.contentViewController = view
         popover.behavior = .transient
         popover.animates = false
-        web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets)
+        web.loadFileURL(Self.assets.appendingPathComponent("index.html"), allowingReadAccessTo: Self.assets)
     }
 
     func show(_ tab: String, from button: NSView, edge: BarPosition) {
@@ -50,7 +91,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         self.tab = tab
         attach(to: button, edge: edge)
         if loaded { selectTab() }
-        else if !web.isLoading { web.loadFileURL(assets.appendingPathComponent("index.html"), allowingReadAccessTo: assets) }
+        else if !web.isLoading { web.loadFileURL(Self.assets.appendingPathComponent("index.html"), allowingReadAccessTo: Self.assets) }
     }
 
     func followSidebar(_ row: DesktopRow) {
@@ -187,7 +228,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
         selectTab()
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url?.standardizedFileURL == assets.appendingPathComponent("index.html").standardizedFileURL ? .allow : .cancel)
+        decisionHandler(action.request.url?.standardizedFileURL == Self.assets.appendingPathComponent("index.html").standardizedFileURL ? .allow : .cancel)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {

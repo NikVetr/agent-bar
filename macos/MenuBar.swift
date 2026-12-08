@@ -56,7 +56,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         "claude": providerIcon("✳\u{FE0E}", color: NSColor(srgbRed: 230/255, green: 161/255, blue: 135/255, alpha: 1)),
         "codex": providerIcon("⌘", color: NSColor(srgbRed: 121/255, green: 207/255, blue: 191/255, alpha: 1))
     ]
-    let menuButton = NSButton()
+    private(set) lazy var menuButton = PanelButton(target: self, action: #selector(showPanelButton(_:)))
     private let nativeControls = NSStackView()
     private(set) var providerButtons: [String: NSButton] = [:]
     var providerMenus: [String: NSMenu] = [:]
@@ -99,14 +99,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         super.init()
         place(main, name: "AgentBar.Menu", position: 180)
         menu.delegate = self
-        menuButton.title = "AB"
-        menuButton.font = .systemFont(ofSize: 13, weight: .semibold)
-        menuButton.setAccessibilityLabel("Agent Bar")
-        menuButton.toolTip = "Agent Bar · Open chats"
-        menuButton.target = self
-        menuButton.action = #selector(showPanelButton(_:))
         menuButton.menu = menu
-        menuButton.isBordered = false
         nativeControls.spacing = 5
         nativeControls.addArrangedSubview(menuButton)
         for (provider, name) in providers {

@@ -108,7 +108,11 @@ preferences.set(false, forKey: "fitWindowsBelowRow")
 preferences.set(true, forKey: "queuesExtension")
 let bar = MenuBar(python: command, file: file, settings: preferences, settingsFile: temp.appendingPathComponent("settings.json"), clusterFile: temp.appendingPathComponent("cluster.json"))
 precondition(bar.shortcuts.count == 3 && bar.providerButtons.count == 2)
-precondition(bar.menuButton.title == "AB")
+func checkLogo(_ button: NSButton) {
+    precondition(button.title.isEmpty && button.imagePosition == .imageOnly, "Unexpected logo button title \(button.title.debugDescription), image position \(button.imagePosition.rawValue)")
+    precondition(button.image != nil && button.accessibilityLabel() == "Agent Bar")
+}
+checkLogo(bar.menuButton)
 precondition(bar.providerButtons["codex"]?.title == "2/2")
 for (provider, item) in bar.providerButtons {
     let icon = item.image!
@@ -217,6 +221,7 @@ for edge in BarPosition.allCases {
         let strip = bar.desktopRow!
         strip.contentView!.layoutSubtreeIfNeeded()
         precondition(strip.frame == edge.bar(in: desktop))
+        checkLogo(strip.menuButton)
         if edge == .top {
             let surface = strip.contentView!
             let backing = surface.subviews.first { $0 is RowBackground }!
@@ -484,7 +489,7 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
         appearsAbove(strip.windowNumber, coverID) && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
     checkDropdownTaper(strip)
-    if edge.vertical { precondition(pointsToSidebar(strip), "Dropdown must point sideways to AB") }
+    if edge.vertical { precondition(pointsToSidebar(strip), "Dropdown must point sideways to the logo") }
 }
 print("All four edges stayed above ordinary windows. Native full screen hid the bar and restored it on exit.")
 
