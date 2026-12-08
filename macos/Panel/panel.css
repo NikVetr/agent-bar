@@ -229,17 +229,28 @@ main[data-view='Settings'] article .actions {
     justify-content: flex-end;
     margin: 0;
 }
-.bar-colors,
+.bar-colors {
+    display: grid;
+    gap: 4px;
+}
+.color-stop {
+    display: grid;
+    grid-template-columns: 68px auto;
+    gap: 10px;
+}
 .bar-colors label {
     display: flex;
     align-items: center;
     gap: 5px;
 }
-.bar-colors input {
+.bar-colors input[type='color'] {
     width: 32px;
     height: 24px;
     padding: 1px;
 }
+.color-stop label:first-child { justify-content: space-between; }
+.bar-colors input[type='range'] { width: 74px; }
+.bar-colors label span { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) {
     main[data-view='Settings'] article:has(.bar-colors) .actions {
         grid-column: 1 / -1;

@@ -250,11 +250,13 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 else if args == ["read","cluster"], bar.clusterEnabled {
                     replyHandler(try JSONSerialization.jsonObject(with: Data(contentsOf: bar.clusterSource)),nil)
                 } else { replyHandler(nil,"Data source unavailable") }
-            case "barBackground":
-                guard args.count == 4, let background = BarBackground(["mode":args[1],"start":args[2],"end":args[3]]) else {
+            case "barBackground", "previewBarBackground":
+                guard args.count == 6, let background = BarBackground(["mode":args[1],"start":args[2],"end":args[3],
+                                                                      "startOpacity":args[4],"endOpacity":args[5]]) else {
                     replyHandler(nil,"Invalid bar background"); return
                 }
-                bar.setBackground(background)
+                if args[0] == "previewBarBackground" { bar.desktopRow?.setBackground(background) }
+                else { bar.setBackground(background) }
                 replyHandler(background.settings,nil)
             case "position":
                 guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }

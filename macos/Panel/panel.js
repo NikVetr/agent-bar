@@ -921,32 +921,57 @@ views.Settings = async (parent) => {
     }
     if (settings.position !== 'menu' && settings.barBackground) {
         const paint = settings.barBackground;
-        const controls = row(pos, 'Bar background', 'Choose Wallpaper or a color to cover desktop icons beneath the bar.');
+        const controls = row(pos, 'Bar background');
         const colors = node('div', null, 'bar-colors');
         const mode = select('Bar background', [
             ['automatic', 'Automatic'], ['wallpaper', 'Wallpaper'], ['solid', 'Solid color'], ['gradient', 'Gradient'],
         ], paint.mode, async () => {
             try {
-                await rpc('barBackground', mode.value, first.value, last.value);
+                await savePaint();
                 await load();
             } catch (error) { notice(String(error)); mode.value = paint.mode; }
         });
-        function swatch(label, value) {
-            const wrap = node('label', label);
+        function savePaint(command = 'barBackground') {
+            return rpc(command, mode.value, first.color.value, last.color.value, first.opacity.value, last.opacity.value);
+        }
+        async function saveColorChange() {
+            try { await savePaint(); }
+            catch (error) { notice(String(error)); await load(); }
+        }
+        function colorStop(label, value, percent) {
+            const group = node('div', null, 'color-stop');
+            const colorLabel = node('label', label);
             const input = node('input');
             input.type = 'color';
             input.value = value;
-            input.onchange = async () => {
-                try { await rpc('barBackground', mode.value, first.value, last.value); }
-                catch (error) { notice(String(error)); await load(); }
+            input.onchange = saveColorChange;
+            colorLabel.append(input);
+            const opacityLabel = node('label', 'Opacity');
+            const opacity = node('input');
+            opacity.type = 'range';
+            opacity.min = '0';
+            opacity.max = '100';
+            opacity.value = percent;
+            opacity.setAttribute('aria-label', label + ' opacity');
+            const amount = node('span');
+            function updateAmount() {
+                amount.textContent = opacity.value + '%';
+                opacity.setAttribute('aria-valuetext', amount.textContent);
+            }
+            updateAmount();
+            opacity.oninput = () => {
+                updateAmount();
+                savePaint('previewBarBackground').catch((error) => notice(String(error)));
             };
-            wrap.append(input);
-            colors.append(wrap);
-            return input;
+            opacity.onchange = saveColorChange;
+            opacityLabel.append(opacity, amount);
+            group.append(colorLabel, opacityLabel);
+            colors.append(group);
+            return { group, color: input, opacity };
         }
-        const first = swatch(paint.mode === 'gradient' ? 'From' : 'Color', paint.start);
-        const last = swatch('To', paint.end);
-        last.parentElement.hidden = paint.mode !== 'gradient';
+        const first = colorStop(paint.mode === 'gradient' ? 'From' : 'Color', paint.start, paint.startOpacity ?? '100');
+        const last = colorStop('To', paint.end, paint.endOpacity ?? '100');
+        last.group.hidden = paint.mode !== 'gradient';
         colors.hidden = !['solid', 'gradient'].includes(paint.mode);
         controls.append(mode, colors);
     }

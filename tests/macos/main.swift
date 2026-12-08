@@ -260,6 +260,12 @@ for edge in BarPosition.allCases {
                     precondition(mode == "gradient" ? right.redComponent > 0.98 : right.redComponent < 0.02)
                     precondition(background.ink(at: .zero) == .white)
                     precondition(background.ink(at: NSPoint(x: background.bounds.maxX, y: 0)) == (mode == "gradient" ? .black : .white))
+                    strip.setBackground(BarBackground(["mode":mode, "start":"#000000", "end":"#ffffff", "startOpacity":"0", "endOpacity":"75"])!)
+                    let translucent = background.bitmapImageRepForCachingDisplay(in: background.bounds)!
+                    background.cacheDisplay(in: background.bounds, to: translucent)
+                    precondition(translucent.colorAt(x: 1, y: 1)!.alphaComponent < 0.02)
+                    let farAlpha = translucent.colorAt(x: translucent.pixelsWide - 2, y: 1)!.alphaComponent
+                    precondition(abs(farAlpha - (mode == "gradient" ? 0.75 : 0)) < 0.02)
                 }
             }
             strip.setBackground(BarBackground())
@@ -357,11 +363,17 @@ _ = evaluate("document.getElementById('prefs').click()")
 waitFor("document.querySelector('[data-position][aria-pressed=true]')?.dataset.position", "top")
 let backgroundSelect = "document.querySelector('select[aria-label=\"Bar background\"]')"
 _ = evaluate("var mode = \(backgroundSelect); mode.value = 'gradient'; mode.dispatchEvent(new Event('change'))")
-waitFor("String(document.querySelectorAll('.bar-colors label:not([hidden])').length)", "2")
+waitFor("String(document.querySelectorAll('.bar-colors:not([hidden]) .color-stop:not([hidden]) input[type=range]').length)", "2")
 waitFor("document.querySelector('.bar-colors:not([hidden]) input')?.parentElement.textContent", "From")
 _ = evaluate("var swatch = document.querySelector('.bar-colors input'); swatch.value = '#ff9900'; swatch.onchange().then(() => window.colorSaved = 'yes'); void 0")
 waitFor("window.colorSaved", "yes")
 precondition(preferences.dictionary(forKey: "barBackground")?["start"] as? String == "#ff9900")
+_ = evaluate("var opacity = document.querySelector('[aria-label=\"To opacity\"]'); opacity.value = '35'; opacity.dispatchEvent(new Event('input'));")
+waitFor("document.querySelector('[aria-label=\"To opacity\"]')?.getAttribute('aria-valuetext')", "35%")
+precondition(bar.desktopRow!.contentView!.subviews.compactMap { $0 as? RowBackground }.first!.style.endOpacity == 35)
+precondition(preferences.dictionary(forKey: "barBackground")?["endOpacity"] as? String == "100")
+_ = evaluate("opacity.onchange().then(() => window.opacitySaved = 'yes'); void 0")
+waitFor("window.opacitySaved", "yes")
 _ = evaluate("document.querySelector('[data-position=top]').click()")
 waitFor("document.querySelector('[data-position=top][aria-pressed=true]')?.textContent", "Top row")
 _ = evaluate("document.querySelector('[data-position=right]').click()")
@@ -370,6 +382,7 @@ precondition(bar.position == .right && panel.web.window?.isVisible == true)
 waitFor("document.querySelector('.bar-colors input')?.value", "#ff9900")
 let sidebarBackground = bar.desktopRow!.contentView!.subviews.compactMap { $0 as? RowBackground }.first!
 precondition(sidebarBackground.vertical && sidebarBackground.style.mode == .gradient)
+precondition(sidebarBackground.style.startOpacity == 100 && sidebarBackground.style.endOpacity == 35)
 precondition(BarBackground(["mode":"solid", "start":"oops", "end":"#ffffff"]) == nil)
 print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")
 

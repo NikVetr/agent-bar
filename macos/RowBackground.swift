@@ -4,20 +4,29 @@ struct BarBackground: Equatable {
     enum Mode: String { case automatic, wallpaper, solid, gradient }
     let mode: Mode
     let start, end: String
-    var settings: [String:String] { ["mode":mode.rawValue, "start":start, "end":end] }
+    let startOpacity, endOpacity: Int
+    var settings: [String:String] {
+        ["mode":mode.rawValue, "start":start, "end":end, "startOpacity":String(startOpacity), "endOpacity":String(endOpacity)]
+    }
 
     init() {
         mode = .automatic
         start = "#30343B"
         end = "#3F6570"
+        startOpacity = 100
+        endOpacity = 100
     }
     init?(_ settings: [String:String]) {
         guard let mode = Mode(rawValue: settings["mode"] ?? ""),
               let start = settings["start"], let end = settings["end"],
-              Self.color(start) != nil, Self.color(end) != nil else { return nil }
+              Self.color(start) != nil, Self.color(end) != nil,
+              let startOpacity = Int(settings["startOpacity"] ?? "100"), (0...100).contains(startOpacity),
+              let endOpacity = Int(settings["endOpacity"] ?? "100"), (0...100).contains(endOpacity) else { return nil }
         self.mode = mode
         self.start = start
         self.end = end
+        self.startOpacity = startOpacity
+        self.endOpacity = endOpacity
     }
     static func color(_ hex: String) -> NSColor? {
         guard hex.count == 7, hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit }),
@@ -40,8 +49,8 @@ final class RowBackground: NSView {
     var style = BarBackground() {
         didSet {
             guard style != oldValue else { return }
-            color = BarBackground.color(style.start)
-            if style.mode == .gradient, let color, let end = BarBackground.color(style.end) {
+            color = BarBackground.color(style.start)?.withAlphaComponent(CGFloat(style.startOpacity) / 100)
+            if style.mode == .gradient, let color, let end = BarBackground.color(style.end)?.withAlphaComponent(CGFloat(style.endOpacity) / 100) {
                 gradient = NSGradient(starting: color, ending: end)
             } else { gradient = nil }
             needsDisplay = true
@@ -54,7 +63,8 @@ final class RowBackground: NSView {
     func ink(at point: NSPoint) -> NSColor? {
         guard style.mode == .solid || style.mode == .gradient else { return nil }
         let t = vertical ? 1 - point.y / max(1, bounds.height) : point.x / max(1, bounds.width)
-        guard let rgb = (gradient?.interpolatedColor(atLocation: min(1, max(0, t))) ?? color)?.usingColorSpace(.sRGB) else { return nil }
+        guard let rgb = (gradient?.interpolatedColor(atLocation: min(1, max(0, t))) ?? color)?.usingColorSpace(.sRGB),
+              rgb.alphaComponent >= 0.5 else { return nil }
         func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
         let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
         return luminance > 0.179 ? .black : .white

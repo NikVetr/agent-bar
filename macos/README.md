@@ -4,7 +4,7 @@ Open **Agent Bar.app** and click the fedora logo. The dropdown has Chats, Git, M
 
 **Settings → Placement** moves the controls to the native menu bar, a second row at the top, a left or right sidebar, or the bottom of the primary display. Selecting an edge moves Settings there and shows the controls immediately. Bottom placement sits above a visible bottom Dock. The desktop positions follow the area macOS leaves for windows. By default, the fitted top row is transparent. Full-screen apps have their own Space. On a crowded native menu bar, macOS may hide some buttons. The logo and the two provider counters share one menu-bar item. Each has its own click action. Command-drag the group closer to the clock to keep it within reach.
 
-For any desktop edge, choose **Settings → Placement → Bar background**. **Wallpaper** shows the desktop picture behind the controls and covers any Finder icons underneath. **Solid color** and **Gradient** also cover icons. Click a swatch to pick a color. Finder keeps the icons in their original positions.
+For any desktop edge, choose **Settings → Placement → Bar background**. **Wallpaper** shows the desktop picture behind the controls. For **Solid color** or **Gradient**, click a swatch to pick its color. Each swatch has an **Opacity** slider from transparent (0%) to opaque (100%). The controls stay visible at every setting.
 
 The sidebars are 52 points wide. If desktop widgets occupy part of the chosen edge, Agent Bar uses the longest clear stretch. If even the logo cannot fit, the controls move to the native menu bar.
 
