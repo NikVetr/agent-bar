@@ -35,4 +35,23 @@ enum BarPosition: String, CaseIterable {
         case .menu: return d
         }
     }
+
+    /// Pick the longest continuous part of the edge that leaves desktop widgets clickable.
+    func clearStrip(in desktop: CGRect, widgets: [CGRect]) -> CGRect {
+        let band = bar(in: desktop)
+        let overlaps = widgets.map { $0.intersection(band) }.filter { !$0.isEmpty }
+        guard !overlaps.isEmpty else { return band }
+        func start(_ r: CGRect) -> CGFloat { vertical ? r.minY : r.minX }
+        func end(_ r: CGRect) -> CGFloat { vertical ? r.maxY : r.maxX }
+        var cursor = start(band), bestStart = cursor, bestLength: CGFloat = 0
+        for r in overlaps.sorted(by: { start($0) < start($1) }) {
+            let length = start(r) - cursor
+            if length > bestLength { bestStart = cursor; bestLength = length }
+            cursor = max(cursor, end(r))
+        }
+        if end(band) - cursor > bestLength { bestStart = cursor; bestLength = end(band) - cursor }
+        return vertical
+            ? CGRect(x: band.minX, y: bestStart, width: band.width, height: bestLength)
+            : CGRect(x: bestStart, y: band.minY, width: bestLength, height: band.height)
+    }
 }

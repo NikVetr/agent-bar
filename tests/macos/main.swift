@@ -210,7 +210,16 @@ bar.providerButtons["codex"]!.performClick(nil)
 try expectClick("older")
 print("Persistent provider counters, per-chat clicks, idle menus, and stale status passed")
 
-// Each position consumes precisely one edge of the usable primary display.
+// Widget windows may touch or overlap. Only the selected edge and display count.
+let sampleDesktop = CGRect(x: 0, y: 0, width: 1000, height: 800)
+let widgets = [CGRect(x: 8, y: 608, width: 180, height: 180), CGRect(x: 8, y: 428, width: 360, height: 180),
+               CGRect(x: 188, y: 608, width: 180, height: 180), CGRect(x: -1250, y: 0, width: 350, height: 800)]
+precondition(BarPosition.left.clearStrip(in: sampleDesktop, widgets: widgets) == CGRect(x: 0, y: 0, width: 52, height: 428))
+precondition(BarPosition.top.clearStrip(in: sampleDesktop, widgets: widgets) == CGRect(x: 368, y: 772, width: 632, height: 28))
+precondition(BarPosition.right.clearStrip(in: sampleDesktop, widgets: widgets) == BarPosition.right.bar(in: sampleDesktop))
+precondition(BarPosition.left.clearStrip(in: sampleDesktop, widgets: [sampleDesktop]).isEmpty)
+
+// Each position stays within its designated edge of the usable primary display.
 let desktop = NSScreen.screens.first!.visibleFrame
 for edge in BarPosition.allCases {
     bar.setPosition(edge)
@@ -220,7 +229,7 @@ for edge in BarPosition.allCases {
     } else {
         let strip = bar.desktopRow!
         strip.contentView!.layoutSubtreeIfNeeded()
-        precondition(strip.frame == edge.bar(in: desktop))
+        precondition(strip.frame == strip.stripFrame(on: NSScreen.screens.first!, windows: strip.onScreenWindows()))
         checkLogo(strip.menuButton)
         if edge == .top {
             let surface = strip.contentView!
@@ -431,7 +440,7 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
     if edge == .menu { precondition(bar.desktopRow == nil && bar.main.isVisible); break }
     let strip = bar.desktopRow!
     waitForWindow("Settings or its \(edge) strip is obscured") {
-        strip.frame == edge.bar(in: NSScreen.screens.first!.visibleFrame) && appearsAbove(strip.windowNumber, coverID)
+        strip.frame == strip.stripFrame(on: NSScreen.screens.first!, windows: strip.onScreenWindows()) && appearsAbove(strip.windowNumber, coverID)
             && panel.web.window.map { appearsAbove($0.windowNumber, coverID) } == true
     }
 
@@ -458,8 +467,17 @@ for edge in [BarPosition.top, .left, .right, .bottom, .menu] {
         // still come from WindowServer in their real stacking order.
         let allWindows = strip.onScreenWindows
         strip.onScreenWindows = { allWindows().filter { $0[kCGWindowOwnerPID as String] as? Int32 == cover.processIdentifier } }
-        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.stackWindows.rawValue]))
+        let testWindows = strip.onScreenWindows
+        precondition(testWindows().contains { $0[kCGWindowNumber as String] as? Int == coverID })
         strip.placement.enabled = true
+        bar.refresh()
+        precondition(!strip.usesMenuBar, "A momentary overlap hid the sidebar")
+        strip.onScreenWindows = { [] }
+        bar.refresh()
+        RunLoop.current.run(until: Date().addingTimeInterval(2.1))
+        precondition(!strip.usesMenuBar && !bar.main.isVisible)
+        strip.onScreenWindows = testWindows
+        try commands.fileHandleForWriting.write(contentsOf: Data([CoverCommand.stackWindows.rawValue]))
         waitForWindow("An overlapping window must keep its controls exposed") {
             bar.refresh()
             let docs = strip.onScreenWindows().filter { $0[kCGWindowLayer as String] as? Int == 0 }

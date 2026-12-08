@@ -6,9 +6,11 @@ Open **Agent Bar.app** and click the fedora logo. The dropdown has Chats, Git, M
 
 For any desktop edge, choose **Settings → Placement → Bar background**. **Wallpaper** shows the desktop picture behind the controls and covers any Finder icons underneath. **Solid color** and **Gradient** also cover icons. Click a swatch to pick a color. Finder keeps the icons in their original positions.
 
-The left and right sidebars are 52 points wide. The first time you use a screen edge with window fitting on, Agent Bar offers to open **Privacy & Security → Accessibility**. Turn on **Agent Bar** there to let it move and resize windows. If you choose **Not Now**, you can open the same pane later from **Settings → Window layout**.
+The sidebars are 52 points wide. If desktop widgets occupy part of the chosen edge, Agent Bar uses the longest clear stretch. If even the logo cannot fit, the controls move to the native menu bar.
 
-With fitting on, Agent Bar moves or resizes windows that overlap the selected edge, including stacked windows. It listens for the active app to open, move or resize a window. A periodic check catches background windows and apps that omit those notifications. The controls use the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
+The first time you use a screen edge with window fitting on, Agent Bar offers to open **Privacy & Security → Accessibility**. Turn on **Agent Bar** there to let it move and resize windows. If you choose **Not Now**, you can open the same pane later from **Settings → Window layout**.
+
+With fitting on, Agent Bar moves or resizes windows that overlap the selected edge, including stacked windows. If a window still covers the bar after two seconds, the controls move to the native menu bar until the edge is clear. Turning fitting off pins the bar above regular windows. Native full screen gets the whole display.
 
 Under **Settings → Review buttons**, choose which events get a shortcut. A quota stop counts as a usage limit. When finished queues are the only selected reason, the shortcut has an outline and a queue count. Right-click a project shortcut to mark its chat reviewed.
 

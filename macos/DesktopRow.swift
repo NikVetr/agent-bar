@@ -13,7 +13,7 @@ final class DesktopRow: NSPanel {
     private let spacer = NSView()
     let placement = WindowPlacement()
     var onScreenWindows = {
-        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+        CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String:Any]] ?? []
     }
     private let backdrop = RowBackground()
     private let activity = NSTextField(labelWithString: "")
@@ -22,6 +22,9 @@ final class DesktopRow: NSPanel {
     private var icons: [String: NSImage] = [:]
     private var lightInk: Bool?
     private var lastLength: CGFloat = -1
+    private var overlapCheck: Timer?
+    private var overlappingIDs = Set<Int>()
+    private var confirmedOverlap = false
     var selected: ((String, NSButton, Bool) -> Void)?
     private(set) lazy var menuButton = PanelButton(target: self, action: #selector(choose(_:)))
     override var canBecomeKey: Bool { false }
@@ -120,6 +123,7 @@ final class DesktopRow: NSPanel {
     }
 
     func retire() {
+        overlapCheck?.invalidate()
         placement.watch(nil)
         placement.reset()
         orderOut(nil)
@@ -171,10 +175,17 @@ final class DesktopRow: NSPanel {
             view.removeFromSuperview()
         }
         let main = menuButton
-        let providers = counters.map(button)
         if main.superview == nil { stack.addArrangedSubview(main) }
         let available = edge.vertical ? frame.height - 2 * Self.sidebarEndInset : frame.width - 24
-        var remaining = available - (providers + [main]).reduce(CGFloat.zero) { $0 + (edge.vertical ? $1.fittingSize.height : $1.fittingSize.width) + stack.spacing }
+        func length(_ button: NSButton) -> CGFloat {
+            (edge.vertical ? button.fittingSize.height : button.fittingSize.width) + stack.spacing
+        }
+        var remaining = available - length(main) - stack.spacing
+        let providers = counters.map(button).prefix { item in
+            guard length(item) <= remaining else { return false }
+            remaining -= length(item)
+            return true
+        }
         let statusLength = edge.vertical ? activity.fittingSize.height : activity.fittingSize.width
         let showStatus = remaining > statusLength + 100 && !activity.stringValue.isEmpty
         if showStatus { remaining -= statusLength + stack.spacing }
@@ -200,10 +211,53 @@ final class DesktopRow: NSPanel {
         selected?(key, sender, secondary)
     }
 
+    private func checkOverlap(_ ids: Set<Int>) {
+        overlappingIDs.formIntersection(ids)
+        if overlappingIDs.isEmpty {
+            overlapCheck?.invalidate()
+            overlapCheck = nil
+            confirmedOverlap = false
+            overlappingIDs = ids
+        }
+        if !ids.isEmpty && !confirmedOverlap && overlapCheck == nil {
+            // Let AX fitting or a short-lived window animation finish, then sample WindowServer again.
+            let timer = Timer(fire: Date().addingTimeInterval(2), interval: 0, repeats: false) { [weak self] _ in
+                self?.overlapCheck = nil
+                self?.confirmedOverlap = true
+                self?.placement.needsLayout?()
+            }
+            overlapCheck = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    func stripFrame(on primary: NSScreen, windows: [[String:Any]]) -> CGRect {
+        let iconLevel = Int(CGWindowLevelForKey(.desktopIconWindow))
+        let widgets = windows.compactMap { window -> CGRect? in
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer > iconLevel && layer < 0,
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = window[kCGWindowOwnerPID as String] as? Int32,
+                  NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.notificationcenterui",
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return CGRect(x: frame.minX, y: primary.frame.maxY-frame.maxY, width: frame.width, height: frame.height)
+        }
+        return edge.clearStrip(in: primary.visibleFrame, widgets: widgets)
+    }
+
     func placeOnDesktop() {
         guard let primary = NSScreen.screens.first else { retire(); return }
         let desktop = primary.visibleFrame
-        let rect = edge.bar(in: desktop)
+        let windows = onScreenWindows()
+        let rect = stripFrame(on: primary, windows: windows)
+        // Keep the main button and its popover anchor reachable even on a crowded desktop.
+        if (edge.vertical ? rect.height - 2 * Self.sidebarEndInset : rect.width - 24) < 40 {
+            checkOverlap([])
+            placement.watch(nil)
+            placement.reset()
+            useMenuBar(true)
+            return
+        }
         if frame != rect { setFrame(rect, display: true) }
         // Fitting exposes the real desktop under the top row. A pinned row still needs
         // a backing so window content cannot show through its controls.
@@ -217,6 +271,7 @@ final class DesktopRow: NSPanel {
         guard isOnActiveSpace, placement.enabled else {
             placement.watch(nil)
             placement.reset()
+            checkOverlap([])
             useMenuBar(false)
             return
         }
@@ -232,9 +287,9 @@ final class DesktopRow: NSPanel {
         placement.watch(trusted && activePID != ownPID ? activePID : nil)
         let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
         var firstDocument = true
-        var overlapsEdge = false
+        var overlaps = Set<Int>()
         var candidates: [WindowPlacement.Observation] = []
-        for window in onScreenWindows() {
+        for window in windows {
             guard let layer = window[kCGWindowLayer as String] as? Int, (0..<dockLevel).contains(layer),
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
@@ -245,7 +300,7 @@ final class DesktopRow: NSPanel {
             guard frame.intersects(screenFrame) else { continue }
             let overlap = frame.intersection(band)
             if !overlap.isEmpty {
-                overlapsEdge = true
+                overlaps.insert(id)
                 if layer == 0, screenFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
                     candidates.append(.init(pid: pid, id: id, frame: frame, area: available,
                                             point: CGPoint(x: overlap.midX, y: overlap.midY), frontDocument: firstDocument))
@@ -253,7 +308,8 @@ final class DesktopRow: NSPanel {
             }
             if layer == 0 { firstDocument = false }
         }
-        useMenuBar(overlapsEdge)
+        checkOverlap(overlaps)
+        useMenuBar(confirmedOverlap)
         if !candidates.isEmpty, trusted { placement.observe(candidates) }
         else { placement.reset() }
     }
