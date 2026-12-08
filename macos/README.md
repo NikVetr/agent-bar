@@ -6,7 +6,7 @@ Open **Agent Bar.app** and click the fedora logo. The dropdown has Chats, Git, M
 
 For any desktop edge, choose **Settings → Placement → Bar background**. **Wallpaper** shows the desktop picture behind the controls. For **Solid color** or **Gradient**, click a swatch to pick its color. Each swatch has an **Opacity** slider from transparent (0%) to opaque (100%). The controls stay visible at every setting.
 
-The sidebars are 52 points wide. If desktop widgets occupy part of the chosen edge, Agent Bar uses the longest clear stretch. If even the logo cannot fit, the controls move to the native menu bar.
+The sidebars are 52 points wide. If desktop widgets occupy part of the chosen edge, Agent Bar uses the longest clear stretch. When you switch to a sidebar, Agent Bar can offer to move widgets inward if the clear stretch is too short for all current controls. Choose **Keep Widgets in Place** to leave the layout as it is. The sidebar also adjusts when you drag widgets yourself. If even the logo cannot fit, the controls move to the native menu bar.
 
 The first time you use a screen edge with window fitting on, Agent Bar offers to open **Privacy & Security → Accessibility**. Turn on **Agent Bar** there to let it move and resize windows. If you choose **Not Now**, you can open the same pane later from **Settings → Window layout**.
 

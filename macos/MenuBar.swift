@@ -323,6 +323,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     func setPosition(_ position: BarPosition) {
+        let enteringSidebar = position.vertical && position != edge
         desktopRow?.retire()
         desktopRow = nil
         settings.set(position.rawValue, forKey: "barPosition")
@@ -331,6 +332,31 @@ final class MenuBar: NSObject, NSMenuDelegate {
         nativeVisibility = nil
         modified = nil
         refresh()
+        if enteringSidebar, let row = desktopRow, let screen = NSScreen.screens.first, AXIsProcessTrusted() {
+            let moves = row.sidebarWidgetMoves(on: screen)
+            guard !moves.isEmpty, Self.confirmWidgetMove(count: moves.count) else { return }
+            // The user may rearrange widgets or change displays while the alert is open.
+            guard desktopRow === row, NSScreen.screens.first == screen else { return }
+            let current = row.sidebarWidgetMoves(on: screen)
+            if current.isEmpty { return }
+            if current != moves || !WidgetMove.apply(moves, screenTop: screen.frame.maxY) {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t make room for the sidebar"
+                alert.informativeText = "Drag widgets away from this edge to give the sidebar more room."
+                alert.runModal()
+            }
+            refreshPlacement()
+        }
+    }
+
+    static func confirmWidgetMove(count: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Make room for the sidebar?"
+        let widgets = count == 1 ? "1 desktop widget" : "\(count) desktop widgets"
+        alert.informativeText = "Moving \(widgets) inward would let all current controls fit. You can also keep your layout and move widgets yourself later."
+        alert.addButton(withTitle: "Keep Widgets in Place")
+        alert.addButton(withTitle: "Move \(count == 1 ? "Widget" : "Widgets")")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     @objc func choosePosition(_ sender: NSMenuItem) {

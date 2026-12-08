@@ -187,16 +187,17 @@ final class DesktopRow: NSPanel {
             return true
         }
         let statusLength = edge.vertical ? activity.fittingSize.height : activity.fittingSize.width
-        let showStatus = remaining > statusLength + 100 && !activity.stringValue.isEmpty
-        if showStatus { remaining -= statusLength + stack.spacing }
+        let reserveStatus = !edge.vertical && remaining > statusLength + 100 && !activity.stringValue.isEmpty
+        if reserveStatus { remaining -= statusLength + stack.spacing }
         for review in reviews {
             let item = button(review)
-            remaining -= (edge.vertical ? item.fittingSize.height : item.fittingSize.width) + stack.spacing
-            if remaining < 0 { break } // Every review remains reachable from the main button.
+            let size = length(item)
+            if remaining < size { break } // Every review remains reachable from the main button.
+            remaining -= size
             stack.addArrangedSubview(item)
         }
         stack.addArrangedSubview(spacer)
-        if showStatus {
+        if reserveStatus || (edge.vertical && !activity.stringValue.isEmpty && remaining >= statusLength + stack.spacing) {
             stack.addArrangedSubview(activity)
         }
         for provider in providers { stack.addArrangedSubview(provider) }
@@ -232,17 +233,17 @@ final class DesktopRow: NSPanel {
     }
 
     func stripFrame(on primary: NSScreen, windows: [[String:Any]]) -> CGRect {
-        let iconLevel = Int(CGWindowLevelForKey(.desktopIconWindow))
-        let widgets = windows.compactMap { window -> CGRect? in
-            guard let layer = window[kCGWindowLayer as String] as? Int, layer > iconLevel && layer < 0,
-                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let pid = window[kCGWindowOwnerPID as String] as? Int32,
-                  NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.notificationcenterui",
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return CGRect(x: frame.minX, y: primary.frame.maxY-frame.maxY, width: frame.width, height: frame.height)
-        }
-        return edge.clearStrip(in: primary.visibleFrame, widgets: widgets)
+        edge.clearStrip(in: primary.visibleFrame, widgets: DesktopWidget.visible(on: primary, windows: windows).map(\.frame))
+    }
+
+    func sidebarWidgetMoves(on primary: NSScreen) -> [WidgetMove] {
+        guard edge.vertical else { return [] }
+        let controls = (reviews + counters).map(button) + [menuButton]
+        let buttonsHeight = controls.reduce(CGFloat.zero) { $0 + $1.fittingSize.height + stack.spacing }
+        let statusHeight = activity.stringValue.isEmpty ? 0 : activity.fittingSize.height + stack.spacing
+        let required = 2 * Self.sidebarEndInset + max(40, buttonsHeight + stack.spacing + statusHeight)
+        return WidgetMove.sidebarPlan(edge: edge, desktop: primary.visibleFrame,
+                                      widgets: DesktopWidget.visible(on: primary, windows: onScreenWindows()), height: required)
     }
 
     func placeOnDesktop() {

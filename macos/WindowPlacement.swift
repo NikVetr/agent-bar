@@ -133,13 +133,18 @@ final class WindowPlacement {
         return withUnsafeMutablePointer(to: &result) { AXValueGetValue(v as! AXValue, type, $0) }
     }
 
-    private static func matchingFrame(_ window: AXUIElement, _ observed: CGRect) -> CGRect? {
+    static func windowFrame(_ window: AXUIElement) -> CGRect? {
         var origin = CGPoint.zero, size = CGSize.zero
         guard read(window, kAXPositionAttribute, .cgPoint, into: &origin),
-              read(window, kAXSizeAttribute, .cgSize, into: &size),
-              abs(origin.x-observed.minX) <= 1, abs(origin.y-observed.minY) <= 1,
-              abs(size.width-observed.width) <= 1, abs(size.height-observed.height) <= 1 else { return nil }
+              read(window, kAXSizeAttribute, .cgSize, into: &size) else { return nil }
         return CGRect(origin: origin, size: size)
+    }
+
+    static func matchingFrame(_ window: AXUIElement, _ observed: CGRect) -> CGRect? {
+        guard let frame = windowFrame(window),
+              abs(frame.minX-observed.minX) <= 1, abs(frame.minY-observed.minY) <= 1,
+              abs(frame.width-observed.width) <= 1, abs(frame.height-observed.height) <= 1 else { return nil }
+        return frame
     }
 
     private static func window(at current: Observation, in app: AXUIElement) -> AXUIElement? {
