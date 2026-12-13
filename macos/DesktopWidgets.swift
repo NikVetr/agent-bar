@@ -1,6 +1,6 @@
 import AppKit
 
-/// Widget frames use AppKit coordinates until a confirmed move is sent to Accessibility.
+/// Widget frames use AppKit coordinates until a move is sent to Accessibility.
 struct DesktopWidget: Equatable {
     let pid: pid_t
     let id: Int
@@ -27,11 +27,9 @@ struct WidgetMove: Equatable {
     let widget: DesktopWidget
     let destination: CGRect
 
-    /// Check possible vertical gaps, preferring the one that disturbs the fewest widgets.
-    static func sidebarPlan(edge: BarPosition, desktop: CGRect, widgets: [DesktopWidget], height: CGFloat) -> [Self] {
-        let frames = widgets.map(\.frame)
-        guard edge.vertical, height <= desktop.height,
-              height > edge.clearStrip(in: desktop, widgets: frames).height else { return [] }
+    /// Shift widgets that touch the sidebar, including neighbors that would overlap.
+    static func sidebarPlan(edge: BarPosition, desktop: CGRect, widgets: [DesktopWidget]) -> [Self] {
+        guard edge.vertical else { return [] }
         let band = edge.bar(in: desktop)
         let dx = edge == .left ? band.width : -band.width
         let ordered = widgets.sorted {
@@ -39,33 +37,24 @@ struct WidgetMove: Equatable {
             let b = edge == .left ? $1.frame.minX : -$1.frame.maxX
             return a == b ? $0.id < $1.id : a < b
         }
-        // A clear gap starts at the desktop boundary or the far end of a widget.
-        let starts = Set([desktop.minY] + frames.filter { !$0.intersection(band).isEmpty }.map(\.maxY))
-        var best: [Self] = []
-        for start in starts.sorted() where start >= desktop.minY && start + height <= desktop.maxY {
-            let gap = CGRect(x: band.minX, y: start, width: band.width, height: height)
-            var moves: [Self] = []
-            for widget in ordered {
-                guard !gap.intersection(widget.frame).isEmpty || moves.contains(where: {
-                    !$0.destination.intersection(widget.frame).isEmpty
-                }) else { continue }
-                let target = widget.frame.offsetBy(dx: dx, dy: 0)
-                moves.append(Self(widget: widget, destination: target))
-            }
-            guard !moves.isEmpty, best.isEmpty || moves.count < best.count,
-                  moves.allSatisfy({ desktop.contains($0.widget.frame) && desktop.contains($0.destination) }) else { continue }
-            // Move the innermost widget first so each destination is free when used.
-            var occupied = Dictionary(uniqueKeysWithValues: widgets.map { ($0.id, $0.frame) })
-            let sequence = Array(moves.reversed())
-            let clear = sequence.allSatisfy { move in
-                occupied.removeValue(forKey: move.widget.id)
-                guard !occupied.values.contains(where: { !$0.intersection(move.destination).isEmpty }) else { return false }
-                occupied[move.widget.id] = move.destination
-                return true
-            }
-            if clear && edge.clearStrip(in: desktop, widgets: Array(occupied.values)).height >= height { best = sequence }
+        var moves: [Self] = []
+        for widget in ordered {
+            guard !band.intersection(widget.frame).isEmpty || moves.contains(where: {
+                !$0.destination.intersection(widget.frame).isEmpty
+            }) else { continue }
+            let target = widget.frame.offsetBy(dx: dx, dy: 0)
+            guard desktop.contains(widget.frame), desktop.contains(target) else { return [] }
+            moves.append(Self(widget: widget, destination: target))
         }
-        return best
+        // Move the innermost widget first so each destination is free when used.
+        var occupied = Dictionary(uniqueKeysWithValues: widgets.map { ($0.id, $0.frame) })
+        let sequence = Array(moves.reversed())
+        for move in sequence {
+            occupied.removeValue(forKey: move.widget.id)
+            guard !occupied.values.contains(where: { !$0.intersection(move.destination).isEmpty }) else { return [] }
+            occupied[move.widget.id] = move.destination
+        }
+        return sequence
     }
 
     /// Preflight the entire group; if a write fails, put previously moved widgets back.

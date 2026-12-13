@@ -919,6 +919,17 @@ views.Settings = async (parent) => {
             ),
         );
     }
+    if (['left', 'right'].includes(settings.position)) {
+        const move = node('input');
+        move.type = 'checkbox';
+        move.checked = settings.moveDesktopWidgets;
+        move.setAttribute('aria-label', 'Move desktop widgets');
+        move.onchange = async () => {
+            try { await rpc('moveDesktopWidgets', move.checked); }
+            catch (error) { move.checked = !move.checked; notice(String(error)); }
+        };
+        row(pos, 'Move desktop widgets', 'Make room when the sidebar opens. Requires Accessibility access.').append(move);
+    }
     if (settings.position !== 'menu' && settings.barBackground) {
         const paint = settings.barBackground;
         const controls = row(pos, 'Bar background');

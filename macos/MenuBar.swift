@@ -125,7 +125,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
                 nativeControls.centerYAnchor.constraint(equalTo: host.centerYAnchor)
             ])
         }
-        settings.register(defaults: ["showDesktopRow": true, "fitWindowsBelowRow": true])
+        settings.register(defaults: ["showDesktopRow": true, "fitWindowsBelowRow": true, "moveDesktopWidgets": true])
         if edge != .menu { createDesktopRow() }
         refresh()
         let workspace = NSWorkspace.shared.notificationCenter
@@ -163,6 +163,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     private func createDesktopRow() {
         let row = DesktopRow(edge: edge)
+        row.moveWidgetsOnPlacement = settings.bool(forKey: "moveDesktopWidgets")
         row.setBackground(barBackground)
         row.placement.enabled = settings.bool(forKey: "fitWindowsBelowRow")
         row.placement.needsLayout = { [weak self] in self?.refreshPlacement() }
@@ -233,7 +234,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     func panelSettings() -> [String:Any] {
         let collector = collectorSettings
         let reasons = collector["quickReasons"] as? [String]
-        return ["position":edge.rawValue, "barBackground":barBackground.settings, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
+        return ["moveDesktopWidgets":settings.bool(forKey: "moveDesktopWidgets"), "position":edge.rawValue, "barBackground":barBackground.settings, "fit":desktopRow?.placement.enabled ?? false, "trusted":AXIsProcessTrusted(),
                 "queues":queuesEnabled, "cluster":clusterEnabled, "collector":collector,
                 "reviewEvents":Chat.reviewReasons, "quickReasons":reasons ?? Chat.defaultReasons,
                 "display":desktopRow?.screen?.localizedName ?? NSScreen.screens.first?.localizedName ?? "Main display",
@@ -323,7 +324,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     func setPosition(_ position: BarPosition) {
-        let enteringSidebar = position.vertical && position != edge
         desktopRow?.retire()
         desktopRow = nil
         settings.set(position.rawValue, forKey: "barPosition")
@@ -332,31 +332,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
         nativeVisibility = nil
         modified = nil
         refresh()
-        if enteringSidebar, let row = desktopRow, let screen = NSScreen.screens.first, AXIsProcessTrusted() {
-            let moves = row.sidebarWidgetMoves(on: screen)
-            guard !moves.isEmpty, Self.confirmWidgetMove(count: moves.count) else { return }
-            // The user may rearrange widgets or change displays while the alert is open.
-            guard desktopRow === row, NSScreen.screens.first == screen else { return }
-            let current = row.sidebarWidgetMoves(on: screen)
-            if current.isEmpty { return }
-            if current != moves || !WidgetMove.apply(moves, screenTop: screen.frame.maxY) {
-                let alert = NSAlert()
-                alert.messageText = "Couldn’t make room for the sidebar"
-                alert.informativeText = "Drag widgets away from this edge to give the sidebar more room."
-                alert.runModal()
-            }
-            refreshPlacement()
-        }
     }
 
-    static func confirmWidgetMove(count: Int) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Make room for the sidebar?"
-        let widgets = count == 1 ? "1 desktop widget" : "\(count) desktop widgets"
-        alert.informativeText = "Moving \(widgets) inward would let all current controls fit. You can also keep your layout and move widgets yourself later."
-        alert.addButton(withTitle: "Keep Widgets in Place")
-        alert.addButton(withTitle: "Move \(count == 1 ? "Widget" : "Widgets")")
-        return alert.runModal() == .alertSecondButtonReturn
+    func setMoveDesktopWidgets(_ enabled: Bool) {
+        settings.set(enabled, forKey: "moveDesktopWidgets")
+        desktopRow?.moveWidgetsOnPlacement = enabled
+        refreshPlacement()
     }
 
     @objc func choosePosition(_ sender: NSMenuItem) {

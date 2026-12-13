@@ -105,6 +105,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let preferences = UserDefaults(suiteName: UUID().uuidString)!
 preferences.set(false, forKey: "fitWindowsBelowRow")
+preferences.set(false, forKey: "moveDesktopWidgets") // Always leave the real desktop alone during tests.
 preferences.set(true, forKey: "queuesExtension")
 let bar = MenuBar(python: command, file: file, settings: preferences, settingsFile: temp.appendingPathComponent("settings.json"), clusterFile: temp.appendingPathComponent("cluster.json"))
 precondition(bar.shortcuts.count == 3 && bar.providerButtons.count == 2)
@@ -219,18 +220,18 @@ precondition(BarPosition.top.clearStrip(in: sampleDesktop, widgets: widgets) == 
 precondition(BarPosition.right.clearStrip(in: sampleDesktop, widgets: widgets) == BarPosition.right.bar(in: sampleDesktop))
 precondition(BarPosition.left.clearStrip(in: sampleDesktop, widgets: [sampleDesktop]).isEmpty)
 
-func plannedMoves(_ frames: [CGRect], height: CGFloat, edge: BarPosition = .left) -> [WidgetMove] {
+func plannedMoves(_ frames: [CGRect], edge: BarPosition = .left) -> [WidgetMove] {
     let widgets = frames.enumerated().map { DesktopWidget(pid: 1, id: $0.offset, frame: $0.element) }
-    return WidgetMove.sidebarPlan(edge: edge, desktop: sampleDesktop, widgets: widgets, height: height)
+    return WidgetMove.sidebarPlan(edge: edge, desktop: sampleDesktop, widgets: widgets)
 }
-precondition(plannedMoves(widgets, height: 428).isEmpty)
-precondition(plannedMoves(widgets, height: 801).isEmpty)
-precondition(plannedMoves(widgets, height: 510).map { $0.widget.id } == [1])
-let full = plannedMoves(widgets, height: 780)
+let full = plannedMoves(widgets)
 precondition(full.count == 3 && full.first?.widget.id == 2)
+precondition(full.allSatisfy { $0.destination == $0.widget.frame.offsetBy(dx: 52, dy: 0) })
+precondition(plannedMoves(full.map(\.destination)).isEmpty)
+precondition(plannedMoves(widgets, edge: .top).isEmpty)
 let mirrored = widgets.map { CGRect(x: sampleDesktop.maxX - $0.maxX, y: $0.minY, width: $0.width, height: $0.height) }
-precondition(plannedMoves(mirrored, height: 510, edge: .right).first?.destination == mirrored[1].offsetBy(dx: -52, dy: 0))
-precondition(plannedMoves([sampleDesktop], height: 510).isEmpty)
+precondition(plannedMoves(mirrored, edge: .right).map(\.destination) == full.map { mirrored[$0.widget.id].offsetBy(dx: -52, dy: 0) })
+precondition(plannedMoves([sampleDesktop]).isEmpty)
 
 // Each position stays within its designated edge of the usable primary display.
 let desktop = NSScreen.screens.first!.visibleFrame
@@ -574,7 +575,7 @@ precondition(setupAlerts == 1 && preferences.bool(forKey: setupKey))
 dismissSetup.invalidate()
 print("First-run Accessibility alert, deferral, repeat suppression and existing grant passed")
 
-// Exercise both consent buttons and the Accessibility write using only our own test window.
+// Exercise the Accessibility write using only our own test window.
 app.finishLaunching()
 let fixtureWindow = NSWindow(contentRect: desktop.insetBy(dx: 160, dy: 150), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
 fixtureWindow.isReleasedWhenClosed = false
@@ -582,22 +583,7 @@ fixtureWindow.orderFrontRegardless()
 let original = fixtureWindow.frame
 let fixtureMove = WidgetMove(widget: .init(pid: ProcessInfo.processInfo.processIdentifier, id: fixtureWindow.windowNumber, frame: original),
                              destination: original.offsetBy(dx: 52, dy: 0))
-for approve in [false, true] {
-    let choose = Timer(timeInterval: 0.1, repeats: true) { timer in
-        MainActor.assumeIsolated {
-            guard let content = NSApp.modalWindow?.contentView else { return }
-            let buttons = descendants(of: content).compactMap { $0 as? NSButton }
-            let keep = buttons.first { $0.title == "Keep Widgets in Place" }!
-            precondition(keep.keyEquivalent == "\r")
-            timer.invalidate()
-            (approve ? buttons.first { $0.title == "Move Widget" }! : keep).performClick(nil)
-        }
-    }
-    RunLoop.main.add(choose, forMode: .modalPanel)
-    let confirmed = MenuBar.confirmWidgetMove(count: 1)
-    precondition(confirmed == approve)
-    if confirmed { precondition(WidgetMove.apply([fixtureMove], screenTop: NSScreen.screens.first!.frame.maxY)) }
-    precondition(fixtureWindow.frame == (approve ? fixtureMove.destination : original))
-}
+precondition(WidgetMove.apply([fixtureMove], screenTop: NSScreen.screens.first!.frame.maxY))
+precondition(fixtureWindow.frame == fixtureMove.destination)
 fixtureWindow.close()
-print("Sidebar widget plans, consent and a one-time Accessibility move passed")
+print("Full-height sidebar widget plans and one-time Accessibility move passed")

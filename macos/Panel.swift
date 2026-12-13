@@ -258,6 +258,10 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 if args[0] == "previewBarBackground" { bar.desktopRow?.setBackground(background) }
                 else { bar.setBackground(background) }
                 replyHandler(background.settings,nil)
+            case "moveDesktopWidgets":
+                guard args.count == 2, let enabled = Bool(args[1]) else { replyHandler(nil, "Invalid widget preference"); return }
+                bar.setMoveDesktopWidgets(enabled)
+                replyHandler(bar.panelSettings(), nil)
             case "position":
                 guard args.count == 2, let position = BarPosition(rawValue: args[1]) else { replyHandler(nil,"Unknown placement"); return }
                 popover.close()

@@ -236,20 +236,26 @@ final class DesktopRow: NSPanel {
         edge.clearStrip(in: primary.visibleFrame, widgets: DesktopWidget.visible(on: primary, windows: windows).map(\.frame))
     }
 
-    func sidebarWidgetMoves(on primary: NSScreen) -> [WidgetMove] {
-        guard edge.vertical else { return [] }
-        let controls = (reviews + counters).map(button) + [menuButton]
-        let buttonsHeight = controls.reduce(CGFloat.zero) { $0 + $1.fittingSize.height + stack.spacing }
-        let statusHeight = activity.stringValue.isEmpty ? 0 : activity.fittingSize.height + stack.spacing
-        let required = 2 * Self.sidebarEndInset + max(40, buttonsHeight + stack.spacing + statusHeight)
-        return WidgetMove.sidebarPlan(edge: edge, desktop: primary.visibleFrame,
-                                      widgets: DesktopWidget.visible(on: primary, windows: onScreenWindows()), height: required)
-    }
+    var moveWidgetsOnPlacement = false
 
     func placeOnDesktop() {
         guard let primary = NSScreen.screens.first else { retire(); return }
         let desktop = primary.visibleFrame
-        let windows = onScreenWindows()
+        // WindowServer can report widgets behind the lock screen before AX can move them.
+        // Avoid moving windows or activating the menu-bar fallback until the desktop returns.
+        let locked = (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        var windows = onScreenWindows()
+        if moveWidgetsOnPlacement, edge.vertical, !locked, AXIsProcessTrusted(), !windows.isEmpty,
+           NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow" {
+            moveWidgetsOnPlacement = false
+            let widgets = DesktopWidget.visible(on: primary, windows: windows)
+            let moves = WidgetMove.sidebarPlan(edge: edge, desktop: desktop, widgets: widgets)
+            if !moves.isEmpty {
+                _ = WidgetMove.apply(moves, screenTop: primary.frame.maxY)
+                // Always use the actual positions, including when macOS refuses a move.
+                windows = onScreenWindows()
+            }
+        }
         let rect = stripFrame(on: primary, windows: windows)
         // Keep the main button and its popover anchor reachable even on a crowded desktop.
         if (edge.vertical ? rect.height - 2 * Self.sidebarEndInset : rect.width - 24) < 40 {
@@ -269,7 +275,7 @@ final class DesktopRow: NSPanel {
         if !isVisible { orderFrontRegardless() }
         // AppKit keeps the bar on ordinary Spaces when another app enters native full screen.
         // Keep the panel in its Space while transparent so we can detect returning to the desktop.
-        guard isOnActiveSpace, placement.enabled else {
+        guard !locked, isOnActiveSpace, placement.enabled else {
             placement.watch(nil)
             placement.reset()
             checkOverlap([])
