@@ -313,7 +313,10 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 guard let path = paths.first(where: { fm.isExecutableFile(atPath: $0) }) else {
                     replyHandler(nil,"Queue and host adjustments need the ROTA command on this Mac."); return
                 }
-                if args.count == 3 && args[2] == "describe" {
+                if args.count == 6 && args[1] == "queues" && args[2] == "kill" {
+                    run(bar.python, ["-m", "agent_bar", "kill-queue", "--pool-id", args[3], "--queue-id", args[4],
+                                 "--tag", args[5], "--confirm"], reply: replyHandler)
+                } else if args.count == 3 && args[2] == "describe" {
                     let source = args[1] == "queues" ? bar.queueSource.deletingLastPathComponent().appendingPathComponent("cluster-status.json") : bar.clusterSource
                     run(URL(fileURLWithPath: path), ["control","describe","--snapshot",source.path], reply: replyHandler)
                 } else if args.count == 4 && args[2] == "apply", args[3].utf8.count < 16_384 {

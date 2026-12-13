@@ -18,7 +18,7 @@ Under **Settings → Review buttons**, choose which events get a shortcut. A quo
 
 In **Settings → Optional extensions**, click **Connect** beside the view you want. Choose a local, mounted or synced ROTA collector folder. Queues needs `queue-progress.tsv`. Cluster needs `cluster-status.json`. Enable either independently. **Disconnect** removes its tab and indicators.
 
-Queue dependencies and per-node allocations also use the scheduler paths recorded in the snapshots. To adjust queues, hosts or the pool from the dropdown, install and configure the ROTA command for the same pool on the Mac. Agent Bar reads its available controls when you click **Adjust**. The [ROTA section of the guide](../docs/guide.md#the-rota-job-scheduler-optional) describes the scheduler data.
+Queue dependencies and per-node allocations also use the scheduler paths recorded in the snapshots. To adjust queues, hosts or the pool from the dropdown, install and configure the ROTA command for the same pool on the Mac. The Queues tab shows **Pause** or **Resume** beside active queues. **Kill** requires a mounted ROTA share and asks for confirmation before stopping running jobs. **Adjust** opens the other controls. The [ROTA section of the guide](../docs/guide.md#the-rota-job-scheduler-optional) describes the scheduler data.
 
 ### Install from a checkout
 

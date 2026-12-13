@@ -354,6 +354,10 @@ expires (for example, `5d` or `120h`). Monitoring continues. The tab also shows:
 
 ### Scheduler controls
 
+On a registered queue, **Pause** lets running jobs finish and blocks new starts. **Resume** allows new starts again.
+**Kill** asks you to confirm the project and batch before closing the queue and stopping its running jobs. This requires
+the ROTA share mounted on this computer. Queue actions depend on a current scheduler reading and a reachable coordinator.
+
 **Adjust** opens the controls ROTA offers for a queue, host or pool. A node's side dropdown in **Cluster** shows
 that node's controls as well. Hover over a control for its effect or the reason it is unavailable. **Apply** submits
 edited values together. If another operator changed a value, ROTA rejects the outdated edit. Actions such as draining

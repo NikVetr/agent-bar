@@ -109,3 +109,38 @@ class QueueWorkflowTests(unittest.TestCase):
             self.assertEqual(asyncio.run(query([1], 'two'))['links']['c'][0]['number'], 1)
             self.assertIsNone(asyncio.run(query([], ids=['b']))['links']['b'][0]['number'])
             self.assertEqual(set(asyncio.run(query([], ids=['a']))['links']), {'a'})
+
+
+class QueueStopTests(unittest.TestCase):
+    def test_confirmed_cli_stop_uses_only_the_registered_batch(self):
+        import os
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / '.rota/adaptive'
+            batch = root / 'project/logs/batch'
+            queue = root / 'project/queues/jobs.txt'
+            registration = state / 'queues/token.env'
+            registration.parent.mkdir(parents=True)
+            (batch / 'adaptive').mkdir(parents=True)
+            (state / 'pool.env').write_text('pool_id=pool\nstate=ACTIVE\n')
+            registration.write_text(f'pool_id=pool\nqueue_id=token\ntag_clean=tag\nbatch_dir={batch}\n'
+                                    f'model_dir={root}/project\noriginal_queue_file={queue}\n')
+            (batch / 'run_meta.env').write_text('pool_id=pool\nrun_token=token\ntag_clean=tag\n'
+                                                f'execution_mode=adaptive-shared-queue\nregistration_file={registration}\n'
+                                                f'original_queue_file={queue}\n')
+            (batch / 'adaptive/status.env').write_text('queue_id=token\nlifecycle=RUNNING\n')
+            program = root / 'rota'
+            program.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$ROTA_ROOT/calls"\n')
+            program.chmod(0o700)
+            env = dict(os.environ, HOME=tmp, PATH=tmp, ROTA_ROOT=tmp)
+            command = [sys.executable, '-m', 'agent_bar', 'kill-queue', '--pool-id', 'pool', '--queue-id', 'token', '--tag', 'tag']
+            for invalid in [command, command[:-1] + ['other', '--confirm'], command[:5] + ['other'] + command[6:] + ['--confirm']]:
+                self.assertNotEqual(subprocess.run(invalid, env=env, capture_output=True).returncode, 0)
+            self.assertFalse((root / 'calls').exists())
+            result = subprocess.run(command + ['--confirm'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / 'calls').read_text().splitlines(),
+                             ['kill', '--model_dir', str(root / 'project'), '--queue', str(queue), '--batch_dir', str(batch), '--hard'])

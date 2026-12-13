@@ -256,6 +256,10 @@ typed. Queues join snapshot rows by `snapshot_id`. `apply` takes one change on s
 shown, so the scheduler refuses one made meanwhile, and answers in JSON either way. The panel checks only whole-number
 bounds and required fields itself, and holds a control as applied until a description read after the change arrives.
 
+Pause and resume use the same control protocol. A confirmed hard stop runs `agent-bar kill-queue` on the local
+machine. It checks the displayed pool, queue ID and monitor tag against the mounted ROTA registration, batch metadata
+and status before passing the registered model, queue and batch paths to `rota kill --hard`.
+
 The extension exports `io.github.nikvetr.AgentBar` at `/org/gnome/Shell/Extensions/AgentBar` on the session bus
 (`Inspect`, `Show`, `Hide`, `Activate`, `Reload`), sharing the panel's navigation code, for tests and automation.
 `agent-bar install` calls `Reload` after copying the extension: the running copy rereads the installed `extension.js`

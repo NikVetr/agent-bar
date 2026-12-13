@@ -753,7 +753,10 @@ views.Info = async (parent) => {
     facts(group(parent, 'Instruction files'), result.instructions);
 };
 views.Queues = async (parent, snap) => {
-    if (snap.scheduler !== 'on' || Date.now() / 1000 - snap.queue_updated > 120)
+    const fresh = snap.scheduler === 'on' && Date.now() / 1000 - snap.queue_updated <= 120;
+    const description = fresh && snap.queues?.length ? await describeQueues() : null;
+    const active = new Map((description?.queues || []).map((q) => [q.snapshot_id, q]));
+    if (!fresh)
         empty(parent, 'Queue readings are out of date. Check the connected ROTA collector.');
     const projects = new Map();
     const workers = (q) =>
@@ -801,6 +804,7 @@ views.Queues = async (parent, snap) => {
                     .join(' · '),
             );
             meter(a.parentElement, 'Finished', q.done, q.total);
+            queueButtons(a, q, description, active.get(q.id));
             a.append(button('Adjust', () => schedulerControls(a.parentElement, 'queues', 'queue', q.id)));
             a.append(
                 button('Dependencies', async () => {
@@ -999,6 +1003,7 @@ views.Settings = async (parent) => {
         a.append(
             button(settings[key] ? 'Disconnect' : 'Connect…', async () => {
                 await rpc('extension', key, settings[key] ? 'remove' : 'connect');
+                if (key === 'queues') describedAt = 0;
                 await load();
             }),
         );

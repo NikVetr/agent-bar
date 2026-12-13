@@ -1539,6 +1539,21 @@ function controlValue(control, typed) {
     return {error: `${control.label} is a ${control.kind} control, which this Agent Bar cannot edit`};
 }
 
+// The monitor tag includes the batch. Never match a queue by its display name or project number.
+function queueActions(queue, entity, described) {
+    if (!entity?.id || entity.snapshot_id !== queue.id || TERMINAL.has(queue.state) || TERMINAL.has(entity.state)
+        || !described?.coordinator?.reachable || !described.pool?.id) return [];
+    const actions = entity.controls.filter(c => c.enabled && c.kind === 'action' && ['pause', 'resume'].includes(c.name))
+        .map(c => ({...c, label: c.name === 'pause' ? 'Pause' : 'Resume', poolId: described.pool.id,
+            help: c.help || 'Allow new jobs to start again.'}));
+    if (['ACTIVE', 'DRAINING'].includes(described.pool.state)) {
+        actions.push({name: 'kill', label: 'Kill', kind: 'action', danger: 'irreversible', enabled: true,
+            poolId: described.pool.id, tag: queue.id, help: 'Close this queue and stop its running jobs.',
+            confirm: 'Kill ' + queue.project + ' / ' + queue.label + '? Running jobs will be interrupted and no new jobs will start.'});
+    }
+    return actions;
+}
+
 // A control's current value in a few words, for a control shown without inputs.
 function controlSummary(control) {
     const one = (value, field = control) => value === null || value === undefined ? 'none'
@@ -1641,6 +1656,7 @@ class Tracker {
         this._openControls = new Set();
         this._controlInputs = new Map();
         this._controlApplied = new Map();
+        this._queueBusy = new Set();
         // Refusals shown beside their control, and settings whose other fields are unfolded.
         this._controlErrors = new Map();
         this._controlFolds = new Set();
@@ -4664,14 +4680,21 @@ class Tracker {
                 const title = new St.Label({text: queue.label, style_class: 'tracker-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
                 title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 line.add_child(title);
+                box.add_child(line);
                 const entity = controlled.get(queue.id);
                 const editor = new PopupMenu.PopupMenuSection();
                 if (entity) {
+                    const actions = Date.now() / 1000 - snapshot.queue_updated <= 120 ? queueActions(queue, entity, described) : [];
+                    if (actions.length) {
+                        const notes = this._controlActions({kind: 'queue', id: entity.id}, actions, () => {
+                            if (this._button.menu.isOpen && this._view === 'queues' && !this._page) this._renderRows();
+                        }, line);
+                        box.add_child(notes);
+                    }
                     line.add_child(this._controlsToggle(`queue:${entity.id}`, queue.label, entity, editor,
                         section => this._fillControls(section, {kind: 'queue', id: entity.id}, entity, true)));
                 }
                 line.add_child(new St.Label({text: queue.state, style_class: `tracker-chip tracker-chip-${stateStyle(queue.state)}`}));
-                box.add_child(line);
                 const progress = new St.BoxLayout({style_class: 'tracker-progress-line'});
                 const track = new St.Widget({style_class: 'tracker-progress', y_align: Clutter.ActorAlign.CENTER});
                 const fill = new St.Widget({style_class: `tracker-progress-fill tracker-progress-${stateStyle(queue.state)}`});
@@ -4928,10 +4951,11 @@ class Tracker {
     }
 
     // Action buttons in one row; one that is irreversible, or needs a note, opens a confirmation under the row first.
-    _controlActions(target, controls, rebuild) {
+    _controlActions(target, controls, rebuild, inline = null) {
         const box = new St.BoxLayout({vertical: true, style_class: 'tracker-control-setting'});
-        const line = new St.BoxLayout({style_class: 'tracker-control-actions'});
-        box.add_child(line);
+        const line = inline || new St.BoxLayout({style_class: 'tracker-control-actions'});
+        if (inline) box.hide();
+        else box.add_child(line);
         const confirm = new St.BoxLayout({vertical: true, style_class: 'tracker-control-confirm', visible: false});
         box.add_child(confirm);
         const notes = new St.BoxLayout({vertical: true});
@@ -4940,21 +4964,30 @@ class Tracker {
             const label = new St.Label({text, style_class: `${style} tracker-control-wrap`});
             label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
             label.clutter_text.line_wrap = true;
+            box.show();
             notes.add_child(label);
             return label;
         };
+        const busy = target.kind === 'queue' && this._queueBusy.has(target.id);
         const run = async (control, value) => {
+            if (target.kind === 'queue') {
+                if (this._queueBusy.has(target.id)) return;
+                this._queueBusy.add(target.id);
+            }
+            confirm.hide();
             notes.destroy_all_children();
             note(`${control.label}: applying…`, 'tracker-control-note');
-            await this._sendControl(target, control, value);
+            try { await this._sendControl(target, control, value); }
+            finally { if (target.kind === 'queue') this._queueBusy.delete(target.id); }
             if (this._enabled) rebuild();
         };
+        if (inline && busy) note('Updating queue…', 'tracker-control-note');
         for (const control of controls) {
             const key = `${target.kind}:${target.id}:${control.name}`;
             const waiting = this._controlWaiting(key);
-            const usable = control.enabled && !waiting;
+            const usable = control.enabled && !waiting && !busy;
             const danger = control.danger === 'irreversible';
-            const button = new St.Button({label: control.label, can_focus: true, accessible_name: control.label,
+            const button = new St.Button({label: control.label, can_focus: true, y_align: Clutter.ActorAlign.CENTER, accessible_name: control.label,
                 style_class: `tracker-control-action${danger ? ' tracker-control-risky' : ''}${usable ? '' : ' tracker-control-disabled'}`});
             this._tooltip(button, !control.enabled ? `Not now: ${control.disabled_reason || 'unavailable'}`
                 : waiting ? 'Applied; shown here once the scheduler next reports, within about 30 s' : control.help);
@@ -4971,6 +5004,7 @@ class Tracker {
                 }
                 // Ask: the scheduler's question, any note it records, then Cancel or go ahead.
                 confirm.destroy_all_children();
+                box.show();
                 confirm.show();
                 const question = new St.Label({text: control.confirm || control.help || `${control.label}?`,
                     style_class: `tracker-control-question tracker-control-wrap${danger ? ' tracker-attention' : ''}`});
@@ -4995,6 +5029,7 @@ class Tracker {
                     this._releaseFocus(this._button.menu, confirm);
                     confirm.destroy_all_children();
                     confirm.hide();
+                    if (inline && !notes.get_n_children()) box.hide();
                 });
                 go.connect('clicked', () => {
                     const result = controlValue(control, typed.value);
@@ -5164,8 +5199,10 @@ class Tracker {
     }
 
     async _applyControl(target, control, value) {
-        const request = controlRequest(target, control, value, this._controls?.pool?.id ?? null, GLib.uuid_string_random());
         try {
+            if (target.kind === 'queue' && control.name === 'kill' && control.tag)
+                return await this._run(['kill-queue', '--pool-id', control.poolId, '--queue-id', target.id, '--tag', control.tag, '--confirm']);
+            const request = controlRequest(target, control, value, control.poolId ?? this._controls?.pool?.id ?? null, GLib.uuid_string_random());
             return await this._control(['apply'], JSON.stringify(request));
         } catch (error) {
             return {ok: false, error: {code: 'failed', message: error.message}};

@@ -20,6 +20,11 @@ def main():
     subs =parser.add_subparsers(dest='command', required=True)
     for name in ['serve', 'status', 'queues', 'git']:
         subs.add_parser(name)
+    stop = subs.add_parser('kill-queue', help='stop a registered ROTA batch and its running jobs')
+    stop.add_argument('--pool-id', required=True)
+    stop.add_argument('--queue-id', required=True)
+    stop.add_argument('--tag', required=True, help='exact monitor queue ID')
+    stop.add_argument('--confirm', action='store_true', required=True, help='confirm the hard stop')
     workflows = subs.add_parser('queue-dependencies', help='numbered prerequisite queues and their reported outcomes')
     workflows.add_argument('numbers', type=int, nargs='*', help='active queue numbers within each selected project')
     workflows.add_argument('--project', help='limit to one queue project')
@@ -114,6 +119,12 @@ def main():
         one.add_argument('--as', dest='sender')
     args = vars(parser.parse_args())
     name = args.pop('command')
+    if name == 'kill-queue':
+        from .queue_workflows import kill_queue
+        try: result = kill_queue(args['pool_id'], args['queue_id'], args['tag'])
+        except (OSError, ValueError, KeyError) as error: result = {'ok': False, 'error': str(error)}
+        print(json.dumps(result, ensure_ascii=False))
+        sys.exit(0 if result['ok'] else 1)
     if name == 'node':
         from .cluster import node
         try: result = node(args['host'], rota=args['source'])

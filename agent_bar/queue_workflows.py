@@ -1,4 +1,4 @@
-"""Read declared adaptive queue prerequisites when the Queues tab requests them."""
+"""Resolve ROTA queue dependencies and registered batch identities for the Queues tab."""
 import json
 import os
 import re
@@ -131,3 +131,58 @@ def read(snapshot_path, tracked, cached, selected):
                 if key not in outcomes: outcomes[key] = prerequisite(ref, root)
                 links.setdefault(tag, []).append(outcomes[key])
     return declarations, {'links': links, 'dependents': dependents, 'errors': errors}
+
+
+def kill_arguments(root, pool_id, queue_id, tag):
+    """Resolve only the active ROTA registration selected in the dropdown."""
+    if not queue_id or Path(queue_id).name != queue_id or not pool_id or not tag:
+        raise ValueError('Invalid queue identity')
+    state = root / '.rota/adaptive'
+    pool = env_file(state / 'pool.env')
+    if pool['pool_id'] != pool_id or pool['state'] not in ('ACTIVE', 'DRAINING'):
+        raise ValueError('The active pool changed. Refresh Queues.')
+    registration = state / 'queues' / f'{queue_id}.env'
+    record = env_file(registration)
+    batch = batch_path(record['batch_dir'], root)
+    model = batch_path(record['model_dir'], root)
+    queue = batch_path(record['original_queue_file'], root)
+    meta = env_file(batch / 'run_meta.env')
+    status = env_file(batch / 'adaptive/status.env')
+    identity = pool_id, queue_id, tag
+    if ((record['pool_id'], record['queue_id'], record['tag_clean']) != identity
+            or (meta['pool_id'], meta['run_token'], meta['tag_clean']) != identity
+            or meta['execution_mode'] != 'adaptive-shared-queue'
+            or Path(meta['registration_file']) != registration or Path(meta['original_queue_file']) != queue
+            or status['queue_id'] != queue_id):
+        raise ValueError('The queue registration changed. Refresh Queues.')
+    if status['lifecycle'] not in ('PENDING', 'RUNNING', 'DRAINING', 'PAUSED'):
+        raise ValueError(f"Queue is {status['lifecycle']}. Refresh Queues.")
+    return ['kill', '--model_dir', str(model), '--queue', str(queue), '--batch_dir', str(batch), '--hard']
+
+
+def kill_queue(pool_id, queue_id, tag):
+    """ROTA's hard stop has its own CLI, separate from control apply."""
+    import fcntl
+    import hashlib
+    import shutil
+    import subprocess
+    from .state import ROOT
+
+    program = shutil.which('rota') or shutil.which(str(Path.home() / '.local/bin/rota'))
+    if not program:
+        raise ValueError('Install the ROTA command to stop a queue.')
+    root = Path(os.environ.get('ROTA_ROOT') or '/Volumes/4TB')
+    # A reopened menu or a second client can submit while ROTA is still contacting hosts.
+    lock_name = hashlib.sha256(queue_id.encode()).hexdigest()
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (ROOT / f'kill-{lock_name}.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('A stop is already in progress for this queue.') from None
+        args = kill_arguments(root, pool_id, queue_id, tag)
+        result = subprocess.run([program, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise ValueError(detail[-1] if detail else f'ROTA exited with status {result.returncode}')
+    return {'ok': True, 'message': 'ROTA stopped the queue. Waiting for updated job counts.'}

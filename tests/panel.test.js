@@ -1114,3 +1114,28 @@ test('the tooltip and the side dropdown share one node reading for 15 s', async 
     await f.tracker._readNode('mba');
     assert.equal(f.calls.filter(c => c[0] === 'node').length, 2);
 });
+
+test('queue shortcuts use the enabled admission action and bind a hard stop to the displayed batch', async () => {
+    const {context, tracker, calls} = fixture();
+    const queue = {id: 'exact-tag', project: 'project', label: 'fits [b00007]', state: 'RUNNING'};
+    const entity = {id: 'token', snapshot_id: queue.id, state: 'RUNNING',
+        controls: [{kind: 'action', name: 'pause', enabled: true}, {kind: 'action', name: 'resume', enabled: false}]};
+    const data = {pool: {id: 'pool', state: 'ACTIVE'}, coordinator: {reachable: true}};
+    const actions = () => context.queueActions(queue, entity, data);
+    assert.equal(actions().map(c => c.label).join(), 'Pause,Kill');
+    const kill = actions()[1];
+    assert.equal(kill.danger, 'irreversible');
+    assert.ok(kill.confirm.includes(queue.label));
+    await tracker._applyControl({kind: 'queue', id: entity.id}, kill, null);
+    assert.deepEqual(calls, [['kill-queue', '--pool-id', 'pool', '--queue-id', 'token', '--tag', 'exact-tag', '--confirm']]);
+    entity.controls.reverse().forEach((c, i) => { c.enabled = !i; });
+    assert.equal(actions()[0].label, 'Resume');
+    data.coordinator.reachable = false;
+    assert.equal(actions().length, 0);
+    data.coordinator.reachable = true;
+    queue.state = 'COMPLETED';
+    assert.equal(actions().length, 0);
+    queue.state = 'PENDING';
+    entity.snapshot_id = 'different-tag';
+    assert.equal(actions().length, 0);
+});

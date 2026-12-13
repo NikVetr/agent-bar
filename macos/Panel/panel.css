@@ -214,6 +214,12 @@ article[data-provider='claude'] {
 .actions button {
     font-size: 12px;
 }
+.queue-confirm {
+    flex-basis: 100%;
+    align-items: center;
+}
+.queue-confirm span { flex: 1 1 220px; }
+.actions .queue-kill { color: light-dark(#a32822, #ffada9); }
 main[data-view='Settings'] article {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
