@@ -128,6 +128,44 @@ button:active:not(:disabled) {
     padding-block: 10px 6px;
     flex-wrap: wrap;
 }
+#message-actions {
+    display: flex;
+    gap: 6px;
+}
+#limit-dialog {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    width: min(360px, 94vw);
+    color: inherit;
+    box-shadow: 0 12px 32px #0003;
+}
+#limit-dialog::backdrop {
+    background: #0004;
+}
+#limit-dialog form {
+    gap: 10px;
+}
+#limit-dialog span {
+    color: var(--text-secondary);
+}
+#limit-dialog label {
+    display: flex;
+    align-items: center;
+}
+#limit-dialog input[type='number'] {
+    margin-left: auto;
+    width: 120px;
+}
+#limit-dialog input:disabled {
+    opacity: 0.45;
+}
+#limit-dialog .actions {
+    justify-content: flex-end;
+}
+#limit-dialog button:nth-child(2) {
+    color: var(--accent);
+    background: var(--selected);
+}
 input,
 textarea {
     padding: 4px 8px;

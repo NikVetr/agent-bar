@@ -1056,6 +1056,7 @@ test('a refused send tells the user which chat, which limit, when it resumes, an
     assert.equal(hourly.title, 'Message held');
     assert.equal(hourly.body, '⌘ Migrate the pool reached its limit of 10 messages an hour.');
     assert.equal(hourly.action, 'Allow 30 an hour, for an hour');
+    assert.equal(f.context.refusalNotice({kind: 'hourly', sender: 'codex:a'}, titles, {...limits, hourly: 40}).action, null);
     const peer = f.context.refusalNotice({kind: 'peer', sender: 'codex:a', recipient: 'claude:b'}, titles, limits);
     assert.equal(peer.title, 'Message held · prompt the sender');
     assert.equal(peer.body, '⌘ Migrate the pool has sent ✳ Update the panel 10 messages since your last prompt to the sender.');

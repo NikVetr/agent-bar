@@ -160,6 +160,9 @@ from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. The recipient must be an ope
 loop guard counts messages from a sender to a recipient between human prompts to the sender. The user can reset
 that limit. A separate cap counts all the sender’s messages in the past hour. `agent-bar raise-limit` raises that
 cap to `RAISED_HOURLY` for one hour and records the change in the `raises` table.
+`agent-bar raise-all-limits` sets both caps in `global_limits`. Sends and snapshots use the temporary value
+until it expires, then the permanent value or the defaults. A higher sender-specific hourly allowance still
+applies. With `--reset`, the new limits and count resets share a transaction.
 
 A refused send records which limit it hit and when the sender can try again. The snapshot lists refusals and each
 recent sender’s count against its own cap. The panel notifies once per new refusal.

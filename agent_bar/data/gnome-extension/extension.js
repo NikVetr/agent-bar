@@ -456,7 +456,7 @@ function refusalNotice(refusal, titles, limits) {
             action: 'Allow another round'};
     return {title: refusal.resumes_at ? `Message held · can send again at ${clock(refusal.resumes_at)}` : 'Message held',
         body: `${name(refusal.sender)} reached its limit of ${limits.hourly} messages an hour.`,
-        action: `Allow ${limits.raised} an hour, for an hour`};
+        action: limits.raised > limits.hourly ? `Allow ${limits.raised} an hour, for an hour` : null};
 }
 
 // Chats needing review by project, one shortcut each, in the order of each project's longest-waiting chat.
@@ -3446,11 +3446,13 @@ class Tracker {
         for (const refusal of refusals) {
             if (before.has(refusal.id)) continue;
             try {
-                const notice = refusalNotice(refusal, titles, snapshot.messages.limits);
+                const sender = snapshot.messages.senders?.find(entry => entry.sender === refusal.sender);
+                const limits = snapshot.messages.limits;
+                const notice = refusalNotice(refusal, titles, sender ? {...limits, hourly: sender.limit} : limits);
                 this._ensureSource();
                 const notification = new MessageTray.Notification(this._source, notice.title, notice.body);
-                notification.addAction(notice.action, () => refusal.kind === 'peer'
-                    ? this._resetLimit([refusal.sender, refusal.recipient]) : this._raiseLimit(refusal.sender));
+                if (notice.action) notification.addAction(notice.action, () => refusal.kind === 'peer'
+                    ? this._changeLimits(['reset-limit', refusal.sender, refusal.recipient]) : this._changeLimits(['raise-limit', refusal.sender]));
                 notification.connect('activated', () => {
                     if (!this._enabled) return;
                     this._button.menu.open();
@@ -3838,7 +3840,11 @@ class Tracker {
         if (this._view === 'messages') {
             const reset = new St.Button({label: 'Reset all limits', can_focus: true, style_class: 'tracker-filter tracker-reset-limit'});
             this._tooltip(reset, 'Set every chat’s hourly and per-recipient message counts to zero');
-            reset.connect('clicked', () => this._resetLimit());
+            reset.connect('clicked', () => this._changeLimits(['reset-all-limits']));
+            const raise = new St.Button({label: 'Raise limits', can_focus: true, style_class: 'tracker-filter tracker-reset-limit'});
+            raise.connect('clicked', () => this._togglePicker('limits'));
+            this._pickerButtons.limits = raise;
+            toolbar.add_child(raise);
             toolbar.add_child(reset);
         }
         // One button expands every group when any is collapsed, and collapses them all otherwise; Git, Messages and
@@ -3914,6 +3920,10 @@ class Tracker {
         this._picker = picker;
         const button = this._pickerButtons[picker];
         button.checked = true;
+        if (picker === 'limits') {
+            this._showLimitDialog();
+            return;
+        }
         // BinLayout honours a child's alignment only when the child expands; otherwise it centres it.
         const list = new St.BoxLayout({vertical: true, style_class: 'tracker-picker-list', x_expand: true, y_expand: true,
             x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
@@ -5322,7 +5332,7 @@ class Tracker {
                 item.add_child(text);
                 const reset = new St.Button({label: 'Reset limit', can_focus: true, style_class: 'tracker-filter tracker-reset-limit',
                     accessible_name: 'Allow these chats another round of messages', y_align: Clutter.ActorAlign.CENTER});
-                reset.connect('clicked', () => this._resetLimit(pair));
+                reset.connect('clicked', () => this._changeLimits(['reset-limit', ...pair]));
                 item.add_child(reset);
                 body.addMenuItem(item);
             }
@@ -5367,7 +5377,12 @@ class Tracker {
     _renderSendingLimits(snapshot) {
         const limits = snapshot.messages?.limits;
         const senders = snapshot.messages?.senders || [];
-        if (!limits || !senders.length) return;
+        if (!limits) return;
+        if (limits.until || limits.hourly !== 10) {
+            const end = limits.until ? 'until ' + new Date(limits.until * 1000).toLocaleString() : 'permanently';
+            this._section.addMenuItem(this._item(`All chats · ${limits.hourly} per hour and per recipient · ${end}`, 'tracker-detail'));
+        }
+        if (!senders.length) return;
         const titles = Object.fromEntries(snapshot.rows.map(/** @param {any} r */ r => [r.key, r.title]));
         const clock = at => new Date(at * 1000).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'});
         const busiest = senders[0];
@@ -5396,11 +5411,11 @@ class Tracker {
             label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             item.add_child(label);
             // Offered once a chat has used half its hourly limit.
-            if (!entry.raised_until && entry.hourly * 2 >= entry.limit) {
+            if (entry.limit < limits.raised && entry.hourly * 2 >= entry.limit) {
                 const raise = new St.Button({label: 'Allow more for an hour', can_focus: true, style_class: 'tracker-filter tracker-reset-limit',
                     accessible_name: `Let this chat send ${limits.raised} messages an hour for the next hour`, y_align: Clutter.ActorAlign.CENTER});
                 this._tooltip(raise, `Let this chat send ${limits.raised} messages an hour for the next hour`);
-                raise.connect('clicked', () => this._raiseLimit(entry.sender));
+                raise.connect('clicked', () => this._changeLimits(['raise-limit', entry.sender]));
                 item.add_child(raise);
             }
             list.add_child(item);
@@ -5956,23 +5971,73 @@ class Tracker {
         }
     }
 
-    // Lets one chat send the raised number of messages an hour, for the next hour.
-    async _raiseLimit(sender) {
-        try {
-            await this._run(['raise-limit', sender]);
-            await this._snapshotAfter(Date.now() / 1000);
-            if (this._enabled && this._button.menu.isOpen) {
-                this._menuSnapshot = this._snapshot;
-                this._buildMenu();
+    _showLimitDialog() {
+        const limits = this._menuSnapshot?.messages?.limits;
+        const panel = new St.BoxLayout({vertical: true, reactive: true, style_class: 'tracker-picker-list tracker-limit-dialog',
+            x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START});
+        const label = (text, style_class = 'tracker-detail') => new St.Label({text, style_class, y_align: Clutter.ActorAlign.CENTER});
+        panel.add_child(label('Raise limits for all chats', 'tracker-picker-current'));
+        panel.add_child(label('Applies per hour and per recipient between your prompts.'));
+        const field = (name, value) => {
+            const row = new St.BoxLayout({style_class: 'tracker-control-line'});
+            const caption = label(name, 'tracker-control-label');
+            caption.x_expand = true;
+            row.add_child(caption);
+            const entry = new St.Entry({text: String(value), accessible_name: name, can_focus: true,
+                style_class: 'tracker-filter-entry'});
+            row.add_child(entry);
+            panel.add_child(row);
+            return entry;
+        };
+        const cap = field('Messages', Math.max(20, limits?.hourly || 0));
+        const hours = field('Hours', 24);
+        const permanent = new CheckBox.CheckBox('Permanently');
+        permanent.add_style_class_name('tracker-check');
+        permanent.connect('clicked', () => {
+            hours.reactive = hours.can_focus = hours.clutter_text.editable = !permanent.checked;
+            hours.opacity = permanent.checked ? 90 : 255;
+        });
+        panel.add_child(permanent);
+        const hint = label('Raise & Reset also clears every chat’s counts.');
+        panel.add_child(hint);
+        const close = () => this._togglePicker(null);
+        const submit = reset => {
+            const minimum = permanent.checked ? 10 : limits?.permanent || 10;
+            if (!/^\d{1,9}$/.test(cap.text) || Number(cap.text) < minimum) {
+                hint.text = `Enter at least ${minimum} messages (up to 9 digits).`;
+                return;
             }
-        } catch (error) {
-            if (this._enabled) Main.notifyError('Agent Bar', error.message);
+            if (!permanent.checked && (!/^\d{1,6}$/.test(hours.text) || !Number(hours.text))) {
+                hint.text = 'Enter whole hours from 1 to 999999.';
+                return;
+            }
+            const args = ['raise-all-limits', cap.text, ...(permanent.checked ? ['--permanent'] : ['--hours', hours.text])];
+            if (reset) args.push('--reset');
+            close();
+            this._changeLimits(args);
+        };
+        const actions = new St.BoxLayout({style_class: 'tracker-control-actions', x_align: Clutter.ActorAlign.END});
+        for (const name of ['Cancel', 'Raise', 'Raise & Reset']) {
+            const button = new St.Button({child: new St.Label({text: name}), accessible_name: name, can_focus: true,
+                style_class: name === 'Raise' ? 'tracker-control-primary' : 'tracker-control-action'});
+            button.connect('clicked', () => name === 'Cancel' ? close() : submit(name === 'Raise & Reset'));
+            actions.add_child(button);
         }
+        panel.add_child(actions);
+        panel.connect('key-press-event', (_actor, event) => {
+            if (event.get_key_symbol() !== Clutter.KEY_Escape) return Clutter.EVENT_PROPAGATE;
+            close();
+            return Clutter.EVENT_STOP;
+        });
+        this._pickerList = panel;
+        this._body.add_child(panel);
+        cap.grab_key_focus();
+        cap.clutter_text.set_selection(0, -1);
     }
 
-    async _resetLimit(pair = null) {
+    async _changeLimits(args) {
         try {
-            await this._run(pair ? ['reset-limit', ...pair] : ['reset-all-limits']);
+            await this._run(args);
             // The service's next snapshot drops the hold.
             await this._snapshotAfter(Date.now() / 1000);
             if (this._enabled && this._button.menu.isOpen) {

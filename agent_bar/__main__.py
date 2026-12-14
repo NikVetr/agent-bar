@@ -93,6 +93,12 @@ def main():
     box.add_argument('--as', dest='sender')
     box.add_argument('--peek', action='store_true', help='leave them unread')
     subs.add_parser('reset-all-limits', help='reset message counts for every conversation')
+    global_lift = subs.add_parser('raise-all-limits', help='change hourly and per-recipient limits for every conversation')
+    global_lift.add_argument('cap', type=int)
+    duration = global_lift.add_mutually_exclusive_group()
+    duration.add_argument('--hours', type=int, default=24)
+    duration.add_argument('--permanent', action='store_true')
+    global_lift.add_argument('--reset', action='store_true', help='also reset all message counts')
     reset = subs.add_parser('reset-limit', help='let two conversations exchange another round of messages')
     reset.add_argument('first'); reset.add_argument('second')
     lift = subs.add_parser('raise-limit', help="let one conversation send more messages an hour, for the next hour")
@@ -131,18 +137,21 @@ def main():
         except (OSError, ValueError, KeyError, TypeError) as error: result = {'ok': False, 'error': str(error)}
         print(json.dumps(result, ensure_ascii=False))
         sys.exit(0 if result['ok'] else 1)
-    if name in ['agents', 'send', 'inbox', 'reset-limit', 'reset-all-limits', 'raise-limit']:
+    limit_commands = ('reset-limit', 'reset-all-limits', 'raise-limit', 'raise-all-limits')
+    if name in ('agents', 'send', 'inbox', *limit_commands):
         from . import messages
         try:
             if name == 'agents': result = {'ok': True, 'agents': messages.agents()}
             elif name == 'send':
                 result = messages.send(messages.caller(args['sender']), args['to'],
                                        args['text'] if args['text'] is not None else sys.stdin.read(), urgent=args['urgent'])
-            elif name in ['reset-limit', 'reset-all-limits', 'raise-limit']:
+            elif name in limit_commands:
                 # The loop guard is the user's to lift. Agents' tools name their session; the panel's command does not.
                 if os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or agent_ancestor():
                     raise ValueError("Only the user lifts the loop guard, from Agent Bar's Messages tab")
                 if name == 'reset-all-limits': result = messages.reset_all_limits()
+                elif name == 'raise-all-limits':
+                    result = messages.raise_all_limits(args['cap'], None if args['permanent'] else args['hours'], args['reset'])
                 elif name == 'reset-limit': result = messages.reset_limit(args['first'], args['second'])
                 else: result = messages.raise_limit(args['sender'])
             else: result = messages.inbox(messages.caller(args['sender']), peek=args['peek'])

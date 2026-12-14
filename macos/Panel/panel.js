@@ -135,9 +135,39 @@ function tabsFor(s) {
         'Info',
     ];
 }
+const limitDialog = /** @type {HTMLDialogElement} */ ($('limit-dialog'));
+const cap = /** @type {HTMLInputElement} */ ($('limit-cap'));
+const hours = /** @type {HTMLInputElement} */ ($('limit-hours'));
+const permanent = /** @type {HTMLInputElement} */ ($('limit-permanent'));
+permanent.onchange = () => {
+    hours.disabled = permanent.checked;
+    cap.min = String(permanent.checked ? 10 : snapshot.messages?.limits?.permanent || 10);
+};
+$('message-actions').append(button('Raise limits', () => {
+    limitDialog.querySelector('form').reset();
+    hours.disabled = false;
+    cap.min = String(snapshot.messages?.limits?.permanent || 10);
+    cap.value = String(Math.max(20, snapshot.messages?.limits?.hourly || 0));
+    limitDialog.showModal();
+    cap.select();
+}));
 action($('message-actions'), 'Reset all limits', 'reset-all-limits');
+async function raiseLimits(reset) {
+    if (!limitDialog.querySelector('form').reportValidity()) return;
+    const duration = permanent.checked ? ['--permanent'] : ['--hours', hours.valueAsNumber];
+    limitDialog.close();
+    await cli('raise-all-limits', cap.valueAsNumber, ...duration, ...(reset ? ['--reset'] : []));
+    notice(reset ? 'Limits updated and counts reset' : 'Limits updated');
+    await load();
+}
+limitDialog.querySelector('.actions').append(
+    button('Cancel', () => limitDialog.close()),
+    button('Raise', () => raiseLimits(false)),
+    button('Raise & Reset', () => raiseLimits(true)),
+);
 async function showTab(name) {
     clearTimeout(timer);
+    limitDialog.close();
     $('message-actions').hidden = name !== 'Messages';
     if (name === 'working' || name === 'waiting') {
         stateFilter = name;
@@ -558,6 +588,11 @@ views.Git = async (parent, snap) => {
     }
 };
 views.Messages = async (parent, snap) => {
+    const limits = snap.messages?.limits;
+    if (limits && (limits.until || limits.hourly !== 10)) {
+        const end = limits.until ? 'until ' + fmtDate(limits.until) : 'permanently';
+        parent.append(node('h2', `All chats · ${limits.hourly} per hour and per recipient · ${end}`));
+    }
     for (const m of snap.messages?.recent || []) {
         if (!textMatch(m.body, m.sender_title, m.recipient_title)) continue;
         const a = row(
@@ -579,7 +614,7 @@ views.Messages = async (parent, snap) => {
         );
     for (const s of snap.messages?.senders || []) {
         const actions = row(parent, s.title || s.sender, s.hourly + ' of ' + s.limit + ' sent this hour');
-        if (s.hourly >= s.limit) action(actions, 'Raise hourly limit', 'raise-limit', s.sender);
+        if (s.hourly >= s.limit && s.limit < limits?.raised) action(actions, 'Raise hourly limit', 'raise-limit', s.sender);
     }
     if (snap.messages?.refusals?.length) facts(group(parent, 'Recent refusals'), snap.messages.refusals);
     if (snap.rows?.length) ticketForm(parent, snap, true);

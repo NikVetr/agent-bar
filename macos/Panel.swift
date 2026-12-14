@@ -296,7 +296,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 replyHandler(true,nil)
             case "cli":
                 let cmd = Array(args.dropFirst())
-                let allowed = ["focus-window","focus","continue","ack","show-scm","clear-queues","info","usage","cost","inventory","search-history","resume","transcript","export","ticket","reset-limit","reset-all-limits","raise-limit","node","queue-dependencies"]
+                let allowed = ["focus-window","focus","continue","ack","show-scm","clear-queues","info","usage","cost","inventory","search-history","resume","transcript","export","ticket","reset-limit","reset-all-limits","raise-limit","raise-all-limits","node","queue-dependencies"]
                 guard let name = cmd.first, allowed.contains(name) else { replyHandler(nil,"Unknown action");return }
                 if ["focus-window","focus","resume","show-scm","transcript"].contains(name) { popover.performClose(nil) }
                 let python = bar.python

@@ -629,6 +629,47 @@ class TrackerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Loop guard'):
                     messages.send(b, a, 'three', root, now=106)
 
+    def test_global_message_limits_preserve_counts_or_reset_and_expire_to_saved_cap(self):
+        from agent_bar import messages
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a, b, c = 'claude:a', 'claude:b', 'claude:c'
+            rows = [dict(key=k, provider='claude', title=k, project='p', state='finished') for k in (a, b, c)]
+            (root / 'snapshot.json').write_text(json.dumps({'rows': rows}))
+            (root / 'ledger.json').write_text(json.dumps({'conversations': {}}))
+            with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'):
+                for n in range(10): messages.send(a, b, 'before', root, now=100 + n)
+                self.assertTrue(messages.summary(root, now=110)['held'])
+                result = messages.raise_all_limits(root=root, now=111)
+                self.assertEqual(result['until'], 111 + 24 * 3600)
+                self.assertFalse(messages.summary(root, now=112)['held'])
+                self.assertEqual(messages.send(a, b, 'after', root, now=113)['remaining'], 9)
+                messages.raise_all_limits(12, None, root=root, now=114)
+                messages.send(a, c, 'twelfth', root, now=115)
+                with self.assertRaisesRegex(ValueError, '12 messages sent in the last hour'):
+                    messages.send(a, c, 'blocked', root, now=116)
+                messages.raise_limit(a, root, now=117)
+                messages.send(a, b, 'twelfth to b', root, now=118)
+                with self.assertRaisesRegex(ValueError, '12 messages to this conversation'):
+                    messages.send(a, b, 'blocked', root, now=119)
+                messages.send(c, a, 'other sender', root, now=120)
+                for cap, hours in [(9, None), (11, 1), (20, 0), (20, -1), (20, 1.5)]:
+                    with self.assertRaises(ValueError): messages.raise_all_limits(cap, hours, True, root, now=121)
+                self.assertEqual([s['hourly'] for s in messages.summary(root, now=122)['senders']], [13, 1])
+                messages.raise_all_limits(20, 2, True, root, now=123)
+                summary = messages.summary(root, now=124)
+                self.assertEqual({s['sender']: (s['hourly'], s['limit']) for s in summary['senders']},
+                                 {a: (0, 30), c: (0, 20)})
+                self.assertEqual(messages.send(a, b, 'fresh', root, now=125)['remaining'], 19)
+                messages.raise_all_limits(40, 1, root=root, now=126)
+                self.assertEqual(messages.summary(root, now=127)['senders'][0]['limit'], 40)
+                self.assertEqual(messages.send(b, a, 'new sender', root, now=128)['remaining'], 39)
+                self.assertEqual(messages.summary(root, now=3725)['limits']['hourly'], 40)
+                saved = messages.summary(root, now=3726)['limits']
+                self.assertEqual((saved['per_chat'], saved['hourly'], saved['until']), (12, 12, None))
+                messages.raise_all_limits(10, None, root=root, now=3727)
+                self.assertEqual(messages.summary(root, now=3728)['limits']['hourly'], 10)
+
     def test_held_pairs_show_refused_sends_until_the_user_resets_them(self):
         from agent_bar import messages
         with tempfile.TemporaryDirectory() as root:
@@ -873,7 +914,8 @@ class TrackerTests(unittest.TestCase):
             (root / 'ledger.json').write_text(json.dumps({'conversations': {}}))
             with unittest.mock.patch.object(messages, 'SETTINGS', root / 'settings.json'):
                 with self.assertRaisesRegex(ValueError, 'Claude Code or Codex'): messages.send('claude:old', 'copilot:x', 'hi', root)
-        for command in [['reset-limit', 'claude:a', 'claude:b'], ['reset-all-limits'], ['raise-limit', 'claude:a']]:
+        for command in [['reset-limit', 'claude:a', 'claude:b'], ['reset-all-limits'], ['raise-limit', 'claude:a'],
+                        ['raise-all-limits', '20', '--permanent', '--reset']]:
             refused = subprocess.run([sys.executable, '-m', 'agent_bar', *command], capture_output=True, text=True,
                                      env={**os.environ, 'CLAUDE_CODE_SESSION_ID': 'a', 'HOME': '/nonexistent'})
             self.assertEqual(refused.returncode, 1)

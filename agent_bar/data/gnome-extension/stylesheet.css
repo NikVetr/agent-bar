@@ -184,6 +184,7 @@
 .tracker-picker-active .tracker-picker-value { color: #a9cdfb; }
 .tracker-picker-current { font-weight: bold; color: #f3f5f8; }
 .tracker-picker-list { min-width: 150px; padding: 4px; spacing: 1px; border: 1px solid #555d69; border-radius: 8px; background-color: #262a31; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55); }
+.tracker-limit-dialog { margin: 3px 14px; padding: 14px; spacing: 10px; }
 .tracker-picker-option { padding: 5px 10px; border-radius: 5px; font-size: 12px; color: #dfe4ea; }
 .tracker-picker-option:hover { background-color: #3b424e; }
 .tracker-filter-list { min-width: 300px; }

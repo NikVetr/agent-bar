@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .state import ROOT
@@ -209,13 +210,25 @@ def connect(root=ROOT):
     connection.execute('CREATE TABLE IF NOT EXISTS resets (at REAL NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL)')
     # The user's temporary raises of one conversation's hourly limit.
     connection.execute('CREATE TABLE IF NOT EXISTS raises (at REAL NOT NULL, sender TEXT NOT NULL, until REAL NOT NULL)')
+    connection.execute('CREATE TABLE IF NOT EXISTS global_limits (kind TEXT PRIMARY KEY, cap INTEGER NOT NULL, until REAL)')
     return connection
 
 
-def hourly_limit(connection, sender, now):
-    """A conversation's hourly limit now, and until when the user raised it (None when not raised)."""
+def global_limits(connection, now):
+    """The temporary cap supersedes the saved cap until it expires, even across restarts."""
+    caps = {kind: (cap, until) for kind, cap, until in connection.execute(
+        'SELECT kind, cap, until FROM global_limits WHERE until IS NULL OR until>?', (now,))}
+    saved = caps.get('permanent', (0, None))[0]
+    cap, until = caps.get('temporary', (saved, None))
+    return {'per_chat': cap or PEER_LIMIT, 'hourly': cap or HOURLY_LIMIT, 'until': until,
+            'permanent': saved or HOURLY_LIMIT, 'raised': RAISED_HOURLY, 'raise_seconds': RAISE_SECONDS}
+
+
+def hourly_limit(connection, sender, now, limits=None):
+    """Keep a higher individual allowance in effect alongside the global limits."""
+    hourly = (limits or global_limits(connection, now))['hourly']
     until = connection.execute('SELECT max(until) FROM raises WHERE sender=?', (sender,)).fetchone()[0]
-    return (RAISED_HOURLY, until) if until and until > now else (HOURLY_LIMIT, None)
+    return (RAISED_HOURLY, until) if until and until > now and RAISED_HOURLY > hourly else (hourly, None)
 
 
 def resumes(connection, sender, limit, now):
@@ -270,11 +283,13 @@ def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=N
         raise ValueError(f'{recipient} is not an open Claude Code or Codex conversation; `agent-bar agents` lists them')
     ledger = json.loads((Path(root) / 'ledger.json').read_text())
     human = ledger['conversations'].get(sender, {}).get('human_at', 0)
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
+        connection.execute('BEGIN IMMEDIATE')
+        limits = global_limits(connection, now)
         peer, hourly, _ = guard(connection, sender, recipient, human, now) if sender != 'user' else (0, 0, 0)
-        limit, _ = hourly_limit(connection, sender, now) if sender != 'user' else (HOURLY_LIMIT, None)
-        if peer >= PEER_LIMIT or hourly >= limit:
-            kind = 'peer' if peer >= PEER_LIMIT else 'hourly'
+        limit, _ = hourly_limit(connection, sender, now, limits) if sender != 'user' else (HOURLY_LIMIT, None)
+        if peer >= limits['per_chat'] or hourly >= limit:
+            kind = 'peer' if peer >= limits['per_chat'] else 'hourly'
             back = resumes(connection, sender, limit, now) if kind == 'hourly' else None
             # Kept so the user can see what was held back, and is told; the refusal itself must not roll back.
             connection.execute('INSERT INTO refusals (at, sender, recipient, kind, resumes_at) VALUES (?,?,?,?,?)',
@@ -306,7 +321,7 @@ def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=N
         if urgent: urgent_latest.write_text(str(cursor.lastrowid))
     delivery = wake_codex(recipient, root) if recipient.startswith('codex:') else None
     return {'ok': True, 'id': cursor.lastrowid, 'to': open_rows[recipient]['title'],
-            'remaining': PEER_LIMIT - peer - 1, **({'delivery': delivery} if delivery else {})}
+            'remaining': limits['per_chat'] - peer - 1, **({'delivery': delivery} if delivery else {})}
 
 
 def reset_limit(first, second, root=ROOT, now=None):
@@ -317,14 +332,36 @@ def reset_limit(first, second, root=ROOT, now=None):
     return {'ok': True}
 
 
+def _reset_counts(connection, now):
+    # This reset supersedes every earlier pair reset. Reuse the same cutoffs as reset_limit.
+    connection.execute('DELETE FROM resets')
+    connection.execute('INSERT INTO resets (at, sender, recipient) '
+                       'SELECT ?, sender, recipient FROM messages GROUP BY sender, recipient', (now,))
+
+
 def reset_all_limits(root=ROOT, now=None):
-    """Start a fresh message allowance for every conversation in one transaction."""
-    with connect(root) as connection:
-        # This reset supersedes every earlier pair reset. Reuse the same cutoffs as reset_limit.
-        connection.execute('DELETE FROM resets')
-        connection.execute('INSERT INTO resets (at, sender, recipient) '
-                           'SELECT ?, sender, recipient FROM messages GROUP BY sender, recipient', (now or time.time(),))
+    with closing(connect(root)) as connection, connection:
+        _reset_counts(connection, now or time.time())
     return {'ok': True}
+
+
+def raise_all_limits(cap=20, hours: int | None = 24, reset=False, root=ROOT, now=None):
+    """Replace the global allowance and optionally restart all counts in the same transaction."""
+    now = time.time() if now is None else now
+    if type(cap) is not int or not max(PEER_LIMIT, HOURLY_LIMIT) <= cap <= 999999999:
+        raise ValueError('Enter a whole number of at least 10 messages (up to 9 digits)')
+    if hours is not None and (type(hours) is not int or not 1 <= hours <= 999999):
+        raise ValueError('Enter a positive number of whole hours (up to 6 digits)')
+    until = now + hours * 3600 if hours is not None else None
+    with closing(connect(root)) as connection, connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if hours is not None and cap < global_limits(connection, now)['permanent']:
+            raise ValueError('A temporary limit cannot be lower than the permanent limit')
+        connection.execute("DELETE FROM global_limits WHERE kind='temporary'")
+        connection.execute('INSERT OR REPLACE INTO global_limits VALUES (?,?,?)',
+                           ('permanent' if hours is None else 'temporary', cap, until))
+        if reset: _reset_counts(connection, now)
+    return {'ok': True, 'limit': cap, 'until': until, 'reset': reset}
 
 
 def raise_limit(sender, root=ROOT, now=None):
@@ -385,17 +422,21 @@ def notice(recipient, root=ROOT):
 def summary(root=ROOT, human=None, now=None):
     """For the panel: unread counts per recipient, the most recent messages, and the sender/recipient pairs
     the loop guard now holds, with the sends it refused since their count began."""
-    limits = {'per_chat': PEER_LIMIT, 'hourly': HOURLY_LIMIT, 'raised': RAISED_HOURLY, 'raise_seconds': RAISE_SECONDS}
-    if not (Path(root) / 'messages.sqlite').exists(): return {'unread': {}, 'recent': [], 'held': [], 'senders': [], 'refusals': [], 'limits': limits}
+    if not (Path(root) / 'messages.sqlite').exists():
+        limits = {'per_chat': PEER_LIMIT, 'hourly': HOURLY_LIMIT, 'raised': RAISED_HOURLY,
+                  'raise_seconds': RAISE_SECONDS, 'until': None, 'permanent': HOURLY_LIMIT}
+        return {'unread': {}, 'recent': [], 'held': [], 'senders': [], 'refusals': [], 'limits': limits}
     human, now = human or {}, now or time.time()
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
+        connection.execute('BEGIN')
+        limits = global_limits(connection, now)
         unread = dict(connection.execute(
             'SELECT recipient, count(*) FROM messages WHERE read_at IS NULL GROUP BY recipient').fetchall())
         recent = [dict(row) for row in connection.execute('SELECT * FROM messages ORDER BY at DESC LIMIT ?', (RECENT,))]
         held = []
         for sender, recipient in connection.execute('SELECT DISTINCT sender, recipient FROM messages WHERE at>?', (now - KEEP,)):
             peer, hourly, since = guard(connection, sender, recipient, human.get(sender, 0), now)
-            if peer >= PEER_LIMIT or hourly >= hourly_limit(connection, sender, now)[0]:
+            if peer >= limits['per_chat'] or hourly >= hourly_limit(connection, sender, now, limits)[0]:
                 refused = connection.execute('SELECT count(*) FROM refusals WHERE sender=? AND recipient=? AND at>?',
                                              (sender, recipient, since)).fetchone()[0]
                 held.append({'sender': sender, 'recipient': recipient, 'refused': refused})
@@ -405,7 +446,7 @@ def summary(root=ROOT, human=None, now=None):
                                     (now - 3600, 'user', now)).fetchall()
         for (sender,) in active:
             _, hourly, _ = guard(connection, sender, '', 0, now)
-            limit, until = hourly_limit(connection, sender, now)
+            limit, until = hourly_limit(connection, sender, now, limits)
             title = connection.execute('SELECT sender_title FROM messages WHERE sender=? ORDER BY at DESC LIMIT 1', (sender,)).fetchone()
             senders.append({'sender': sender, 'title': title[0] if title else None, 'hourly': hourly, 'limit': limit,
                             'raised_until': until, 'resumes_at': resumes(connection, sender, limit, now) if hourly >= limit else None})

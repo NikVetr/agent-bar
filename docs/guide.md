@@ -233,14 +233,19 @@ prompts keep their order. If the queue was empty, a busy chat can wake after the
 In Messages, a sealed envelope means unread mail. Amber means delivery needs a prompt from you. The envelope
 opens once the chat reads its mail.
 
-Each chat can send 10 messages an hour and up to 10 to the same recipient between your prompts to the **sender**.
-If a chat reaches a limit, its next send is refused; the agent is told to wait, and nothing is delivered later. Its desktop notification names the chat and the limit, with
-**Allow another round** or **Allow 30 an hour, for an hour** to lift it.
+By default, each chat can send 10 messages an hour and up to 10 to the same recipient between your prompts to
+the **sender**. When a chat reaches either limit, Agent Bar refuses the next message and tells the agent to wait.
+The agent must send it again once the limit lifts.
+
+**Raise limits** changes both limits for all chats. The dialog starts at 20 messages for 24 hours. Choose
+**Raise** to keep the current counts or **Raise & Reset** to start every chat at zero. A temporary change
+expires automatically and restores the saved limits. Choose **Permanently** to replace the saved limits.
+To restore the defaults, set the number to 10 and choose **Permanently**.
 
 Under **Sending limits**, each chat that sent a message in the past hour shows its count (for example, “6 of 10
-this hour”) and, if it hit the limit, when it can send again. Use **Reset all limits** in the Messages toolbar at any time to set every chat’s hourly and per-recipient counts to zero. **Reset limit** gives a pair another round in both
-directions and restarts both hourly counts. Once a sender has used half its hourly allowance, **Allow more for an
-hour** raises its cap to 30 for one hour.
+this hour”) and, if it hit the limit, when it can send again. **Reset all limits** clears all counts and keeps
+the limits you chose. **Reset limit** gives a pair another round in both directions and restarts both hourly
+counts. **Allow more for an hour** raises one sender’s hourly limit to 30 when its current limit is lower.
 
 With waking on, **Settings › Integrations › Delivery to busy Claude chats** controls what can reach a chat mid-turn.
 The default, **After its turn**, lets the chat finish. **Urgent only** admits messages marked `--urgent`, and

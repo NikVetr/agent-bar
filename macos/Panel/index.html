@@ -31,6 +31,17 @@
         </div>
         <p id="notice" role="status" hidden></p>
         <main id="content" aria-live="polite"></main>
+        <dialog id="limit-dialog" aria-labelledby="limit-heading">
+            <form>
+                <strong id="limit-heading">Raise limits for all chats</strong>
+                <span>Applies per hour and per recipient between your prompts.</span>
+                <label>Messages <input id="limit-cap" type="number" min="10" max="999999999" required /></label>
+                <label>Hours <input id="limit-hours" type="number" min="1" max="999999" value="24" required /></label>
+                <label><input id="limit-permanent" type="checkbox" />Permanently</label>
+                <span>Raise &amp; Reset also clears every chat’s counts.</span>
+                <div class="actions"></div>
+            </form>
+        </dialog>
         <script src="scheduler.js"></script>
         <script src="panel.js"></script>
     </body>
