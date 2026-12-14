@@ -903,6 +903,48 @@ test('a chat\'s checklists: the ones it edited, then recent ones, then older one
         'Edited by this chat:a | Recently updated:b | Older, with open items:c,d');
 });
 
+test('search folds survive redraws and late hits without changing the unfiltered projects', () => {
+    const {context} = fixture();
+    const layout = vm.runInContext('new ProjectLayout("history")', context);
+    layout.begin('');
+    layout.visible.push('a', 'b');
+    layout.toggle('a');
+    assert.equal(layout.collapsed('a'), false);
+    assert.equal(layout.collapsed('b'), true);
+    layout.begin('monitor refr');
+    layout.visible.push('a');
+    assert.equal(layout.canExpand(), false);
+    layout.toggleAll();
+    layout.begin('monitor refr');
+    layout.visible.push('a', 'b');
+    assert.equal(layout.collapsed('a'), true);
+    assert.equal(layout.collapsed('b'), true);
+    layout.toggle('a');
+    assert.equal(layout.collapsed('a'), false);
+    assert.equal(layout.canExpand(), true);
+    layout.toggleAll();
+    assert.equal(layout.canExpand(), false);
+    layout.toggle('a');
+    layout.begin('repo:ubuntu-desktop');
+    assert.equal(layout.collapsed('a'), false);
+    layout.begin('');
+    assert.equal(layout.collapsed('a'), false);
+    assert.equal(layout.collapsed('b'), true);
+});
+
+test('bulk actions only affect visible groups and preserve closed tickets by default', () => {
+    const layout = vm.runInContext('new ProjectLayout("tickets")', fixture().context);
+    layout.begin('');
+    layout.visible.push('tickets:Ready');
+    assert.equal(layout.canExpand(), false);
+    layout.toggleAll();
+    layout.toggleAll();
+    assert.equal(layout.collapsed('tickets:Ready'), false);
+    assert.equal(layout.collapsed('tickets:Closed'), true);
+    layout.begin('monitor');
+    assert.equal(layout.collapsed('tickets:Closed'), false);
+});
+
 test('history highlights literal title matches and escapes markup in message excerpts', () => {
     const {context} = fixture();
     context.imports.gi.GLib.markup_escape_text = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

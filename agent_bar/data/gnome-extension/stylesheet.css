@@ -55,6 +55,7 @@
 .tracker-menu { width: 680px; color: #e9edf2; }
 .tracker-heading { padding: 12px 20px 10px; spacing: 18px; }
 .tracker-heading-title { spacing: 4px; font-size: 18px; font-weight: bold; color: #f2f4f7; padding-bottom: 4px; }
+.tracker-brand { font-family: monospace; font-weight: bold; }
 .tracker-summary { spacing: 2px; border-left: 1px solid #454a53; padding-left: 18px; }
 .tracker-summary-value { font-size: 20px; font-weight: bold; }
 .tracker-search { margin: 2px 14px 3px; padding: 9px 12px; border: 1px solid #505761; border-radius: 7px; background-color: #24282e; color: #edf0f4; }

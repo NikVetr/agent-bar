@@ -1618,6 +1618,47 @@ function controlsSignature(described) {
         (described.queues || []).map(queue => [queue.snapshot_id, ...controls(queue)])]);
 }
 
+// Keep each tab's normal layout while a search is open. A new query starts expanded.
+class ProjectLayout {
+    constructor(view) {
+        this.saved = new Map();
+        this.view = view;
+    }
+
+    begin(query) {
+        if (this.query !== query) {
+            this.query = query;
+            this.matches = new Map();
+            this.collapseMatches = false;
+        }
+        this.visible = [];
+    }
+
+    collapsed(key) {
+        if (this.query) return this.matches.get(key) ?? this.collapseMatches;
+        return this.saved.get(key) ?? (this.view === 'history' || key === 'tickets:Closed');
+    }
+
+    toggle(key) {
+        (this.query ? this.matches : this.saved).set(key, !this.collapsed(key));
+    }
+
+    canExpand() {
+        return this.visible.some(key => this.collapsed(key));
+    }
+
+    toggleAll() {
+        const collapse = !this.canExpand();
+        if (this.query) {
+            // Include any message matches that arrive after the title matches.
+            this.collapseMatches = collapse;
+            this.matches.clear();
+        } else {
+            for (const key of this.visible) this.saved.set(key, collapse);
+        }
+    }
+}
+
 class Tracker {
     enable() {
         this._enabled = true;
@@ -1660,12 +1701,10 @@ class Tracker {
         // Refusals shown beside their control, and settings whose other fields are unfolded.
         this._controlErrors = new Map();
         this._controlFolds = new Set();
-        // History folders start collapsed the first time they appear.
-        this._historySeen = new Set();
+        this._projectLayouts = new Map();
         this._view = 'conversations';
-        this._collapsedProjects = new Set();
         this._busy = false;
-        this._button = new PanelMenu.Button(0.0, 'Agents');
+        this._button = new PanelMenu.Button(0.0, 'agent-bar');
         this._bar = new St.BoxLayout({style_class: 'agent-bar'});
         this._labels = {};
         this._ratios = {};
@@ -3663,7 +3702,8 @@ class Tracker {
         const title = new St.BoxLayout({style_class: 'tracker-heading-title'});
         const logo = Main.extensionManager.lookup(UUID).dir.get_child('agent-bar-symbolic.svg');
         title.add_child(new St.Icon({gicon: new Gio.FileIcon({file: logo}), icon_size: 26, y_align: Clutter.ActorAlign.CENTER}));
-        title.add_child(new St.Label({text: {settings: 'Settings', help: 'Guide'}[page] || (clusterView ? 'Cluster' : 'Agents'),
+        title.add_child(new St.Label({text: {settings: 'Settings', help: 'Guide'}[page] || 'agent-bar',
+            style_class: page ? '' : 'tracker-brand',
             y_align: Clutter.ActorAlign.CENTER}));
         heading.add_child(title);
         const subtitle = new St.Label({style_class: 'tracker-detail', text: page === 'settings' ? `Saved to ${CONFIG.replace(GLib.get_home_dir(), '~')}`
@@ -3854,8 +3894,7 @@ class Tracker {
             this._bulk = new St.Button({label: 'Collapse all', can_focus: true, style_class: 'tracker-filter tracker-bulk-toggle',
                 y_align: Clutter.ActorAlign.CENTER});
             this._bulk.connect('clicked', () => {
-                if (this._projectKeys.some(key => this._collapsedProjects.has(key))) this._collapsedProjects.clear();
-                else for (const key of this._projectKeys) this._collapsedProjects.add(key);
+                this._layout.toggleAll();
                 this._renderRows();
             });
             toolbar.add_child(this._bulk);
@@ -4224,7 +4263,8 @@ class Tracker {
     // below: a line under the heading that stays visible when the group is collapsed.
     /** @param {((body: any) => void) | null} [fill] */
     _projectSection(key, title, context, summary, highlight = false, controls = null, fill = null, below = null, search = '') {
-        this._projectKeys.push(key);
+        const layout = this._layout;
+        layout.visible.push(key);
         const section = new PopupMenu.PopupMenuSection();
         section.actor.add_style_class_name('tracker-project');
         this._section.addMenuItem(section);
@@ -4260,18 +4300,17 @@ class Tracker {
         const body = new PopupMenu.PopupMenuSection();
         section.addMenuItem(body);
         const apply = () => {
-            const collapsed = this._collapsedProjects.has(key) && !this._search.text;
+            const collapsed = layout.collapsed(key);
             body.actor.visible = !collapsed;
             arrow.text = collapsed ? '›' : '⌄';
             if (!collapsed && fill) {
                 fill(body);
                 fill = null;
             }
-            if (this._bulk) this._bulk.label = this._projectKeys.some(other => this._collapsedProjects.has(other)) ? 'Expand all' : 'Collapse all';
+            if (this._bulk) this._bulk.label = layout.canExpand() ? 'Expand all' : 'Collapse all';
         };
         button.connect('clicked', () => {
-            if (this._collapsedProjects.has(key)) this._collapsedProjects.delete(key);
-            else this._collapsedProjects.add(key);
+            layout.toggle(key);
             apply();
         });
         apply();
@@ -4290,7 +4329,9 @@ class Tracker {
         this._gateRows = null;
         this._gateWarning = null;
         this._section.removeAll();
-        this._projectKeys = [];
+        if (!this._projectLayouts.has(this._view)) this._projectLayouts.set(this._view, new ProjectLayout(this._view));
+        this._layout = this._projectLayouts.get(this._view);
+        this._layout.begin(this._search.text.trim().toLowerCase());
         const snapshot = this._menuSnapshot;
         if (this._error) this._section.addMenuItem(this._item(this._error, 'tracker-warning'));
         if (this._page === 'settings') {
@@ -5462,10 +5503,6 @@ class Tracker {
             item.add_child(box);
             this._section.addMenuItem(item);
         }
-        if (!this._ticketsShown) {
-            this._ticketsShown = true;
-            this._collapsedProjects.add('tickets:Closed');
-        }
         for (const [name, tickets] of groups)
             this._projectSection(`tickets:${name}`, name, '', `${tickets.length}`, name === 'Ready', null,
                 body => { for (const ticket of tickets) body.addMenuItem(this._ticketItem(ticket)); });
@@ -6580,15 +6617,11 @@ class Tracker {
         const words = lookup.query;
         const open = new Map(snapshot.rows.filter(row => row.target).map(row => [row.key, row]));
         const matches = this._inventory.conversations.filter(row => matchesChatSearch(row, lookup));
-        // A search expands every folder, so it shows only the most recent matches.
+        // Search results start expanded, so show only the most recent matches.
         const rows = query ? matches.slice(0, HISTORY_SEARCH_LIMIT) : matches;
         const order = this._setting('historyOrder');
         for (const [folder, items] of historyGroups(rows, order)) {
             const key = `history:${folder}`;
-            if (!this._historySeen.has(key)) {
-                this._historySeen.add(key);
-                this._collapsedProjects.add(key);
-            }
             const live = items.filter(row => open.has(row.key)).length;
             const parent = folder.replace(GLib.get_home_dir(), '~').replace(/\/[^/]*$/, '') || '/';
             const window = folderWindow(snapshot.windows, folder);
@@ -6634,7 +6667,8 @@ class Tracker {
             button.connect('clicked', activate);
             actions.add_child(button);
         } else {
-            actions.add_child(new St.Label({text: 'Folder missing', style_class: 'tracker-chip tracker-chip-failed'}));
+            const missing = new St.Label({text: 'Folder missing', style_class: 'tracker-chip tracker-chip-failed'});
+            actions.add_child(this._tooltip(missing, `Can’t resume this chat. Its saved folder was missing at the last scan.\n${row.folder}`));
         }
     }
 

@@ -143,6 +143,8 @@ tickets. [Tickets and scheduled messages](#tickets-and-scheduled-messages) descr
 
 Search saved Claude and Codex chats by title, folder, or words in your messages and the agents' replies.
 
+- Matching projects start expanded. Click a project header to fold it, or **Collapse all** to see just the
+  headers. Clearing the search restores the previous layout.
 - Type `memory share` to search all projects. Every keyword must match the start of a word in the same message.
 - Filter words narrow the search, anywhere in the box; quote a value with spaces. Each can also be written with a
   `filter:` prefix (`filter:repo:agent-bar`), and typing `filter:` lists them:
@@ -174,7 +176,8 @@ Search saved Claude and Codex chats by title, folder, or words in your messages 
 - Clicking **Open** or **Resume** has the same effect as clicking that conversation's row. The project header's
   maximize button brings its window to the main display with the current tab selected.
 
-The index updates nightly. Click **⟳** to scan sooner.
+The index updates nightly. Click **⟳** to scan sooner. If you see **Folder missing**, hover over it to see
+the saved path. You can still search and export the conversation.
 
 Use the export button in Chats or History to save a Claude or Codex conversation to Downloads and open it. HTML is
 the panel default, laid out as a message thread: your messages on the right and the agent's on the left, each beside a
