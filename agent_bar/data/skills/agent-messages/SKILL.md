@@ -17,7 +17,9 @@ messaging for your own subagents.
 
 1. Send a note only when it serves the current request. Another project might need the commit it’s waiting for, the path
    to a result, or a warning that you’re rebasing a branch. If the user didn’t ask for the note, mention it in your reply.
-2. Run `agent-bar agents`. Match the recipient by project, title and recent activity. If several chats still fit, ask the user.
+2. Run `agent-bar agents`. For task-specific notes, verify which chat handles the work using a project checklist or
+   `agent-bar search-history --repo <project> <topic>`. Titles and recent activity are clues. If the intended chat
+   is missing or still unclear, ask before sending to another chat.
 3. Use `agent-bar send <key> "text"`, or pass longer text on stdin. Say which project you’re in, what happened and
    where to find the result (a path or commit). Link to long material. Each note is limited to 4,000 characters.
    Never include secrets.
