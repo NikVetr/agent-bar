@@ -114,6 +114,46 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.ledger.unread('codex:a'), ['Input needed'])
         self.assertEqual(self.ledger.unread('claude:b'), ['Reply finished'])
 
+    def test_acknowledging_an_older_snapshot_cannot_hide_late_events(self):
+        import asyncio
+        from agent_bar import service
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(service, 'SETTINGS', Path(folder) / 'settings'):
+            tracker = service.Tracker(folder)
+            now = time.time()
+            tracker.ledger.data['since'] = now - 100
+            key = 'claude:a'
+            row = dict(key=key, provider='claude', id='a', roots=[], title='A', project='p')
+            tracker.ledger.event(key, 'approval', now - 15)
+            tracker.ledger.event('claude:b', 'message', now - 10)
+            with unittest.mock.patch.object(tracker.providers, 'external', return_value=([row], [], [])):
+                tracker.collect()
+                cutoff = tracker.snapshot()['cutoff']
+                asyncio.run(tracker.dispatch(dict(op='ack', key='claude:b', cutoff=cutoff)))
+                self.assertEqual(tracker.snapshot()['cutoff'], cutoff)
+                data = dict(provider='claude', session='a', kind='complete', at=str(now - 5))
+                for i, event in enumerate([dict(data, session=[]), dict(data, at='nan'), dict(data, cwd={}), data]):
+                    (tracker.root / 'events' / f'{i}.json').write_text(json.dumps(event))
+                tracker.collect()
+                self.assertEqual(list((tracker.root / 'events').glob('*.json')), [])
+                asyncio.run(tracker.dispatch(dict(op='ack', key=key, cutoff=cutoff)))
+                self.assertEqual(tracker.ledger.unread(key), ['Reply finished'])
+                asyncio.run(tracker.dispatch(dict(op='ack', key=key, cutoff=tracker.snapshot()['cutoff'])))
+                self.assertEqual(tracker.ledger.unread(key), [])
+                tracker.ledger.event(key, 'complete', now - 1, 'second')
+                self.assertEqual(tracker.ledger.unread(key), ['Reply finished'])
+
+    def test_pruning_does_not_rearm_a_codex_continuation(self):
+        for delivery in ('queued', 'dispatching'):
+            key = f'codex:{delivery}'
+            self.ledger.event(key, 'limit', 101, 'first', 110)
+            self.ledger.conversation(key)['limited']['delivery'] = delivery
+            self.ledger.prune(32 * 86400, None, set())
+            self.ledger.event(key, 'limit', 101, 'first', 110)
+            self.assertEqual(self.ledger.conversation(key)['limited']['delivery'], delivery)
+            self.ledger.event(key, 'message', 201)
+            self.ledger.event(key, 'limit', 202, 'second', 210)
+            self.assertNotIn('delivery', self.ledger.conversation(key)['limited'])
+
     def test_new_message_clears_attention(self):
         self.ledger.event('claude:a', 'complete', 110)
         self.ledger.event('claude:a', 'message', 120)

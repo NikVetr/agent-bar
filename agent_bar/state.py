@@ -137,9 +137,14 @@ class Ledger:
                 and (kind not in ['question', 'approval'] or at >= row['state_at'])):
             row['reasons'][reasons[kind]] = max(at, row['reasons'].get(reasons[kind], 0))
 
-    def acknowledge(self, key, cutoff):
+    def acknowledge(self, key, cutoff, visible=None):
         row = self.conversation(key)
-        row['ack'] = max(row['ack'], cutoff)
+        if visible is None:
+            row['ack'] = max(row['ack'], cutoff)
+            return
+        reviewed = row.setdefault('reviewed', {})
+        for reason, at in visible.items():
+            reviewed[reason] = max(reviewed.get(reason, 0), at)
 
     def pending(self, key, queues_at=None):
         """Unread reasons and when each arrived; queues_at: when this conversation's project last had all its
@@ -151,7 +156,7 @@ class Ledger:
         for name in ('Reply finished', 'Turn failed'):
             if name in reasons and reasons[name] < row.get('began', 0): del reasons[name]
         if queues_at and queues_at > row['ack']: reasons['Queues finished'] = queues_at
-        return reasons
+        return {name: at for name, at in reasons.items() if at > row.get('reviewed', {}).get(name, 0)}
 
     def unread(self, key, queues_at=None):
         return list(self.pending(key, queues_at))
@@ -215,8 +220,11 @@ class Ledger:
             last = max([row['state_at'], row['ack']] + [row.get(name, 0) for name in ['human_at', 'hook_seen', 'began']])
             if key in open_keys or last >= now - KEEP_CHATS: continue
             if key.startswith('claude:'): del self.data['conversations'][key]
-            # Other providers' events are reread from their logs when the chat opens again; only the cutoff that
-            # keeps those already reviewed is kept.
+            # A replay can reconstruct a limit stop. Keep the last turn floor and any already attempted
+            # continuation so an uncertain or successful submission never becomes a new automatic request.
             elif row['reasons'] or row['state_at'] or set(row) - {'state', 'state_at', 'ack', 'reasons', 'turn'}:
-                self.data['conversations'][key] = {'state': 'unknown', 'state_at': 0, 'ack': last, 'reasons': {}, 'turn': None}
+                compact = {'state': 'unknown', 'state_at': 0, 'ack': last, 'reasons': {}, 'turn': None}
+                if row.get('began'): compact['began'] = row['began']
+                if row.get('limited', {}).get('delivery'): compact['limited'] = row['limited']
+                self.data['conversations'][key] = compact
 

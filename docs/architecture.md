@@ -58,7 +58,9 @@ reasons for review are separate fields, as is the state of its project’s queue
   of open Codex rollouts and Copilot event logs. For an open Claude chat it checks the transcript for background
   work, scheduled wake-ups and the source of the last prompt. If an automatic wake-up produces a reply while work
   is still pending, the chat stays in Waiting. A turn that read agent messages can still bring it up for review.
-- **Ledger** (`state.py`). For each chat the ledger keeps its state, unread reasons and acknowledgment cutoff. For
+- **Ledger** (`state.py`). For each chat the ledger keeps its state, unread reasons, human prompt cutoff and
+  review times by reason. Each collection tracks when each visible reason first appeared. A panel acknowledgment
+  covers only the reasons present by its snapshot cutoff, even when an older event arrives late. For
   each folder name it keeps the last turn start, and for each queue, when the tracker first saw it finish.
   A project counts every unfinished queue plus those that finished since its last turn, using the earlier of
   the monitor’s end time and the tracker’s observation. When the last queue finishes, the most recently active

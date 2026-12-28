@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import fcntl
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -51,6 +52,26 @@ def continuation(text, limit, now, note_hours):
     return (f'{text} A usage limit stopped this chat {ago} ago, so the project may have changed since: before going on, '
             'check its recent commits and changed files, and any new tickets or messages.')
 
+def hook_event(path):
+    """Validate the whole record before mutating either conversation or project state."""
+    event = json.loads(path.read_text())
+    if not isinstance(event, dict) or event.get('provider') not in ('claude', 'codex'):
+        raise ValueError('Unknown hook provider')
+    if not isinstance(event.get('session'), str) or not event['session']:
+        raise ValueError('Missing hook session')
+    if event.get('kind') not in ('message', 'start', 'complete', 'failure', 'limit', 'question', 'approval', 'resume', 'interrupted'):
+        raise ValueError('Unknown hook event')
+    for field in ('turn', 'cwd', 'transcript'):
+        if event.get(field) is not None and not isinstance(event[field], str): raise ValueError(f'Invalid hook {field}')
+    for field in ('at', 'resets'):
+        if field == 'resets' and event.get(field) is None: continue
+        if isinstance(event[field], bool): raise ValueError(f'Invalid hook {field}')
+        value = float(event[field])
+        if not math.isfinite(value): raise ValueError(f'Invalid hook {field}')
+        event[field] = value
+    return event
+
+
 class Tracker:
     def __init__(self, root: 'str | Path' = ROOT):
         self.root = Path(root)
@@ -87,6 +108,7 @@ class Tracker:
         self.last_saved = None
         # The snapshot as last written, without its times, and when.
         self.snapshot_written, self.snapshot_at = None, 0
+        self.collected_at, self.review_since = None, {}
         self.navigation = set()
         # Queue ids in the monitor's latest snapshot, once read; pruning keeps every listed queue.
         self.listed, self.pruned_at = None, 0
@@ -166,11 +188,9 @@ class Tracker:
         for path in sorted((self.root / 'events').glob('*.json'), key=lambda p: p.stat().st_mtime):
             try:
                 try:
-                    event = json.loads(path.read_text())
-                    key = f'{event["provider"]}:{event["session"]}'
-                    if event['provider'] not in ['claude', 'codex']: raise ValueError('Unknown hook provider')
-                    kind, _ = event['kind'], float(event['at'])
-                except (ValueError, KeyError, TypeError) as error:
+                    event = hook_event(path)
+                    key, kind = f'{event["provider"]}:{event["session"]}', event['kind']
+                except (ValueError, KeyError, TypeError, OverflowError) as error:
                     # Hooks write each file whole, so a malformed one stays malformed: report it once and drop it.
                     print(f'Discarded hook event {path.name}: {type(error).__name__}: {error}', flush=True)
                     warnings.append(f'Hook event discarded: {error}')
@@ -230,8 +250,14 @@ class Tracker:
         self.windows, self.rows, self.warnings = windows, rows, warnings
         if now - self.pruned_at > PRUNE_EVERY: self.prune(now)
         if now - self.checklists_at > CHECKLIST_EVERY: self.read_checklists(now)
+        self.collected_at = now
         snapshot = self.snapshot()
-        content = json.dumps({key: value for key, value in snapshot.items() if key not in ('updated', 'cutoff')}, sort_keys=True)
+        # Remember when each exact reason first appeared, including delayed events with older timestamps.
+        visible = ((row['key'], reason, at) for row in snapshot['rows'] for reason, at in row['unread_at'].items())
+        self.review_since = {item: self.review_since.get(item, now) for item in visible}
+        comparison = {key: value for key, value in snapshot.items() if key not in ('updated', 'cutoff')}
+        comparison['windows'] = [{k: v for k, v in window.items() if k != 'updated'} for window in snapshot['windows']]
+        content = json.dumps(comparison, sort_keys=True)
         if content != self.snapshot_written or now - self.snapshot_at >= HEARTBEAT:
             atomic_json(self.root / 'snapshot.json', snapshot)
             self.snapshot_written, self.snapshot_at = content, now
@@ -348,7 +374,7 @@ class Tracker:
         numbers = self.ledger.active_queue_numbers() if scheduler else {}
         queues = [{**queue, 'number': numbers.get(queue['id']), 'counted': self.ledger.counted(queue)}
                   for queue in self.ledger.data['queues'].values()] if scheduler else []
-        return {'schema': 1, 'updated': time.time(), 'cutoff': time.time(),
+        return {'schema': 1, 'updated': now, 'cutoff': self.collected_at or now,
                 'rows': rows, 'windows': list(self.windows.values()),
                 'counts': {**{provider: sum(r['provider'] == provider for r in unique.values())
                               for provider in PROVIDERS},
@@ -596,8 +622,11 @@ class Tracker:
             if command['key'] not in self.ledger.data['conversations']:
                 raise ValueError('Unknown conversation')
             cutoff = min(float(command['cutoff']), time.time())
+            visible = None if self.collected_at is None else {
+                reason: at for (key, reason, at), first in self.review_since.items()
+                if key == command['key'] and first <= cutoff}
             if op == 'focus': await self.focus_mac(command['key'], command['window'])
-            self.ledger.acknowledge(command['key'], cutoff)
+            self.ledger.acknowledge(command['key'], cutoff, visible)
         elif op == 'save-return':
             if command['window'] not in self.windows: raise ValueError('Unknown window')
             value = json.loads(command['record'])
@@ -613,8 +642,9 @@ class Tracker:
             turns[command['project']] = max(time.time(), turns.get(command['project'], 0))
         else:
             raise ValueError(f'Unsupported operation: {op}')
-        atomic_json(self.state_file, self.ledger.data)
+        self.save_ledger()
         atomic_json(self.root / 'snapshot.json', self.snapshot())
+        self.snapshot_written = None
         return {'ok': True}
 
     async def client(self, reader, writer):
