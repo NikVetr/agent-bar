@@ -30,7 +30,8 @@ REPEAT_MIN = 3600  # The shortest repeat: a send at most hourly.
 REPEAT_HELP = 'day, week, month, or <N>h, <N>d or <N>w (at least 1h)'
 # Columns added after the first release of tickets.
 DELIVERY = [('deliver_to', 'TEXT'), ('deliver_title', 'TEXT'), ('repeat', 'TEXT'), ('sent_at', 'REAL'),
-            ('sent_count', 'INTEGER NOT NULL DEFAULT 0'), ('delivery_error', 'TEXT'), ('tried_at', 'REAL')]
+            ('sent_count', 'INTEGER NOT NULL DEFAULT 0'), ('delivery_error', 'TEXT'), ('tried_at', 'REAL'),
+            ('revision', 'INTEGER NOT NULL DEFAULT 0'), ('dispatching', 'INTEGER NOT NULL DEFAULT 0')]
 AFTER_HELP = ('reset:<claude|codex>[:<limit>], queues, queue:<id>, date:<YYYY-MM-DD[ HH:MM]> or date:+<N>h|d, '
               'or ticket:<number>')
 
@@ -124,12 +125,19 @@ def parse_after(text, folder, root=ROOT, now=None):
     if kind == 'reset':
         provider, _, key = rest.partition(':')
         usage = read_json(Path(root) / 'snapshot.json', {}).get('usage') or {}
-        limits = [limit for limit in (usage.get(provider) or {}).get('limits', []) if limit.get('resets_at')]
+        limits = (usage.get(provider) or {}).get('limits', [])
         if not limits: raise ValueError(f'No {provider or "?"} usage limit with a reset time is recorded (see `agent-bar usage`)')
-        # By default the limit that binds now, else the weekly one.
-        limit = next((limit for limit in limits if limit['key'] == key), None) if key else \
-            next((limit for limit in limits if limit.get('limiting')), None) or next((limit for limit in limits if limit['key'] == 'weekly'), limits[0])
+        # When both Codex windows are exhausted the later reset releases the chat.
+        binding = [item for item in limits if item.get('limiting') or
+                   (provider == 'codex' and item['key'] in ('weekly', 'session') and item.get('percent', 0) >= 100)]
+        if key: limit = next((item for item in limits if item['key'] == key), None)
+        elif binding:
+            if any(not item.get('resets_at') for item in binding): raise ValueError(f'No {provider} reset for an exhausted limit')
+            limit = max(binding, key=lambda item: item['resets_at'])
+        else: limit = next((item for item in limits if item['key'] == 'weekly'), limits[0])
         if not limit: raise ValueError(f'{provider} has no limit {key!r}; it has {", ".join(limit["key"] for limit in limits)}')
+        if not limit.get('resets_at'): raise ValueError(f'No {provider} reset for this limit')
+        if limit['resets_at'] <= now: raise ValueError(f'{provider} reset is in the past, refresh usage first')
         name = {'claude': 'Claude', 'codex': 'Codex'}.get(provider, provider)
         return {'kind': 'reset', 'provider': provider, 'limit': limit['key'], 'at': limit['resets_at'],
                 'label': f'{name} {limit["name"].lower()} limit resets'}
@@ -143,7 +151,8 @@ def parse_after(text, folder, root=ROOT, now=None):
             ids = [id for id, queue in queues.items() if queue['project'] in names and queue.get('finished_at') is None]
             if not ids: raise ValueError(f'{Path(folder).name if folder else "This ticket"} has no queues outstanding')
         label = queues[ids[0]].get('label') or ids[0] if len(ids) == 1 else f'{len(ids)} queues'
-        return {'kind': 'queues', 'ids': ids, 'label': f'{label} finish{"es" if len(ids) == 1 else ""}'}
+        return {'kind': 'queues', 'ids': ids, 'runs': {key: queue_run(queues[key]) for key in ids},
+                'label': f'{label} finish{"es" if len(ids) == 1 else ""}'}
     if kind == 'date':
         at = parse_when(rest, now)
         return {'kind': 'date', 'at': at, 'label': time.strftime('%a %b %-d, %H:%M', time.localtime(at))}
@@ -195,7 +204,8 @@ def add(body, folder=None, after=(), who=None, root=ROOT, now=None, to=None, rep
 
 def due(ticket, now):
     """Whether a listed ticket should be sent now: ready, with a chat to go to, and not failed within RETRY."""
-    return bool(ticket['ready'] and ticket.get('deliver_to') and (not ticket.get('tried_at') or now - ticket['tried_at'] >= RETRY))
+    return bool((ticket['ready'] or ticket.get('dispatching')) and ticket.get('deliver_to')
+                and (ticket.get('tried_at') is None or now - ticket['tried_at'] >= RETRY))
 
 
 def deliver_due(root=ROOT, now=None):
@@ -205,13 +215,30 @@ def deliver_due(root=ROOT, now=None):
     sent = []
     for ticket in listing(root, now)['open']:
         if not due(ticket, now): continue
+        # Claim just this occurrence. A competing cancel, take, reopen or dispatcher invalidates our listing.
+        # An interrupted claim can be recovered after RETRY using the same durable inbox receipt.
+        number, revision = ticket['id'], ticket['revision']
+        with closing(connect(root)) as connection, connection:
+            connection.execute('BEGIN IMMEDIATE')
+            if not connection.execute("UPDATE tickets SET dispatching=1, tried_at=? WHERE id=? AND status='open'"
+                                      " AND revision=? AND tried_at IS ?",
+                                      (now, number, revision, ticket['tried_at'])).rowcount: continue
+            unclosed = {row[0] for row in connection.execute("SELECT id FROM tickets WHERE status IN ('open','started')")}
+            queues = read_json(Path(root) / 'ledger.json', {'queues': {}})['queues']
+            if pending(ticket, queues, unclosed, now):
+                connection.execute('UPDATE tickets SET dispatching=0, tried_at=NULL WHERE id=?', (number,))
+                continue
         try:
-            messages.send(ticket['author'], ticket['deliver_to'], ticket['body'], root, now, scheduled=ticket['id'])
+            messages.send(ticket['author'], ticket['deliver_to'], ticket['body'], root, now, scheduled=number,
+                          occurrence=f"ticket:{number}:{ticket['at']}:{revision}")
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             with closing(connect(root)) as connection, connection:
-                connection.execute('UPDATE tickets SET delivery_error=?, tried_at=? WHERE id=?', (str(error), now, ticket['id']))
+                connection.execute('UPDATE tickets SET dispatching=0, delivery_error=? WHERE id=? AND revision=? AND tried_at=?',
+                                   (str(error), number, revision, now))
             continue
         with closing(connect(root)) as connection, connection:
+            if not connection.execute('UPDATE tickets SET dispatching=0, revision=revision+1 WHERE id=?'
+                                      ' AND revision=? AND tried_at=?', (number, revision, now)).rowcount: continue
             if ticket['repeat']:
                 waits = ticket['after']
                 for wait in waits:
@@ -233,15 +260,50 @@ def change(number, status, note=None, who=None, root=ROOT, now=None):
     if status not in STATUSES: raise ValueError(f'Unknown status {status!r}')
     now, who = now or time.time(), author(who)
     with closing(connect(root)) as connection, connection:
-        row = connection.execute('SELECT status FROM tickets WHERE id=?', (number,)).fetchone()
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT status, dispatching FROM tickets WHERE id=?', (number,)).fetchone()
         if not row: raise ValueError(f'No ticket #{number}')
-        if status == 'started':
-            connection.execute('UPDATE tickets SET status=?, status_at=?, taken_by=?, taken_title=? WHERE id=?',
-                               (status, now, who, chat(who, root).get('title') if who != 'user' else None, number))
-        else:
-            connection.execute('UPDATE tickets SET status=?, status_at=?, note=coalesce(?, note) WHERE id=?',
-                               (status, now, note, number))
+        if row['dispatching']: raise ValueError(f'Ticket #{number} delivery is in progress')
+        allowed = {'open': {'started', 'done', 'dropped'}, 'started': {'open', 'done', 'dropped'},
+                   'done': {'open'}, 'dropped': {'open'}}
+        if status not in allowed[row['status']]:
+            raise ValueError(f'Ticket #{number} is already {row["status"]}')
+        connection.execute('UPDATE tickets SET status=?, status_at=?, revision=revision+1, note=coalesce(?, note),'
+                           ' tried_at=NULL, delivery_error=NULL WHERE id=?', (status, now, note, number))
+        if status in ('started', 'open'):
+            owner = who if status == 'started' else None
+            title = chat(who, root).get('title') if owner and who != 'user' else None
+            connection.execute('UPDATE tickets SET taken_by=?, taken_title=? WHERE id=?', (owner, title, number))
     return {'ok': True, 'id': number, 'status': status}
+
+
+def queue_run(queue):
+    return [queue.get('source'), queue.get('started')]
+
+
+def queue_finished(wait, key, queues):
+    if key in wait.get('finished', []): return True
+    queue = queues.get(key)
+    return bool(queue and queue.get('state') != 'UNLISTED' and queue.get('finished_at') is not None
+                and ('runs' not in wait or wait['runs'].get(key) == queue_run(queue)))
+
+
+def remember_queues(root, queues):
+    """Before discarding monitor evidence, bind legacy waits and retain confirmed finishes with their tickets."""
+    if not queues or not (Path(root) / 'tickets.sqlite').exists(): return
+    with closing(connect(root)) as connection, connection:
+        rows = connection.execute("SELECT id, after FROM tickets WHERE after LIKE '%queues%'").fetchall()
+        for number, original in rows:
+            waits = json.loads(original)
+            for wait in waits:
+                if wait['kind'] != 'queues': continue
+                if 'runs' not in wait:
+                    wait['runs'] = {key: queue_run(queues[key]) for key in wait['ids'] if key in queues}
+                finished = [key for key in wait['ids'] if queue_finished(wait, key, queues)]
+                if finished: wait['finished'] = finished
+            updated = json.dumps(waits)
+            if updated != original:
+                connection.execute('UPDATE tickets SET after=? WHERE id=? AND after=?', (updated, number, original))
 
 
 def pending(ticket, queues, unclosed, now):
@@ -249,8 +311,14 @@ def pending(ticket, queues, unclosed, now):
     unmet = []
     for wait in ticket['after']:
         if wait['kind'] in ('reset', 'date'): done = now >= wait['at']
-        # A queue the tracker has forgotten finished long ago.
-        elif wait['kind'] == 'queues': done = all(queues.get(id, {'finished_at': 0}).get('finished_at') is not None for id in wait['ids'])
+        elif wait['kind'] == 'queues':
+            outstanding = [key for key in wait['ids'] if not queue_finished(wait, key, queues)]
+            done = not outstanding
+            unknown = next((key for key in outstanding if key not in queues or queues[key].get('state') == 'UNLISTED'
+                            or ('runs' in wait and wait['runs'].get(key) != queue_run(queues[key]))), None)
+            if unknown and (run := wait.get('runs', {}).get(unknown)) and run[0]:
+                unmet.append(f'Waiting for {unknown} from {run[0]}')
+                continue
         else: done = wait['id'] not in unclosed
         if not done: unmet.append(wait['label'])
     return unmet
@@ -291,7 +359,7 @@ def listing(root=ROOT, now=None, queues=None):
         row['prompt'] = prompt(row)
         if row['status'] in ('open', 'started'):
             row['waiting'] = pending(row, queues, unclosed, now)
-            row['ready'] = row['status'] == 'open' and not row['waiting']
+            row['ready'] = row['status'] == 'open' and not row['dispatching'] and not row['waiting']
             result['open'].append(row)
         else: result['closed'].append(row)
     result['closed'] = sorted(result['closed'], key=lambda row: -row['status_at'])[:CLOSED_LISTED]

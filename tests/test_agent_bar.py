@@ -1839,7 +1839,11 @@ class TicketTests(unittest.TestCase):
                                           for row in t.listing(self.root, now, queues)['open']]
         self.assertEqual(state(200), [(1, False, ['Claude weekly limit resets', 'fits finishes']),
                                       (2, False, ['#1 closes', unittest.mock.ANY]), (3, True, [])])
-        # The reset passed, and a queue the tracker forgot counts as finished; the 5-hour reset was not the one fixed.
+        # A missing queue is not proof that its run completed. Keep a confirmed finish across pruning.
+        self.assertEqual(state(5000, {})[0], (1, False, ['fits finishes']))
+        completed = {'q1': {'state': 'COMPLETED', 'finished_at': 4000}}
+        self.assertEqual(state(5000, completed)[0], (1, True, []))
+        t.remember_queues(self.root, completed)
         self.assertEqual(state(5000, {})[0], (1, True, []))
         t.change(1, 'done', 'clean', root=self.root, now=5001)
         listing = t.listing(self.root, 5002, {})
@@ -1945,6 +1949,64 @@ class TicketTests(unittest.TestCase):
             # Nothing run in a chat may send as the user.
             with self.assertRaisesRegex(ValueError, 'Only a ticket the user scheduled'):
                 messages.send('user', 'codex:b', 'pretend', self.root)
+
+    def test_delivery_receipts_survive_wake_failure_read_and_interrupted_dispatch(self):
+        from agent_bar import messages
+        t = self.tickets
+        (self.root / 'ledger.json').write_text(json.dumps({'queues': {}, 'conversations': {}}))
+        with unittest.mock.patch.object(messages, 'SETTINGS', self.root / 'settings.json'):
+            t.add('once', root=self.root, to='claude:a', now=100)
+            with unittest.mock.patch.object(messages, 'sync_wake', side_effect=OSError('unavailable')):
+                self.assertEqual(t.deliver_due(self.root, 110), [])
+            self.assertEqual(len(messages.inbox('claude:a', self.root)['messages']), 1)
+            self.assertEqual(t.deliver_due(self.root, 110 + t.RETRY), [1])
+            self.assertEqual(messages.inbox('claude:a', self.root)['messages'], [])
+            t.change(1, 'open', root=self.root, now=800)
+            with unittest.mock.patch.object(messages, 'sync_wake', side_effect=SystemExit):
+                with self.assertRaises(SystemExit): t.deliver_due(self.root, 801)
+            self.assertEqual(t.deliver_due(self.root, 802), [])
+            self.assertEqual(t.deliver_due(self.root, 801 + t.RETRY), [1])
+            self.assertEqual(len(messages.inbox('claude:a', self.root)['messages']), 1)
+
+    def test_claim_rejects_a_late_cancel_and_skips_cancelled_batch_entries(self):
+        from agent_bar import messages
+        t = self.tickets
+        for body in ['dispatching', 'cancelled', 'taken']:
+            t.add(body, root=self.root, to='claude:a', now=100)
+
+        def interleave(*args, **kwargs):
+            with self.assertRaisesRegex(ValueError, 'in progress'): t.change(1, 'dropped', root=self.root)
+            t.change(2, 'dropped', root=self.root)
+            t.change(3, 'started', who='codex:x', root=self.root)
+            with self.assertRaisesRegex(ValueError, 'already started'): t.change(3, 'started', who='codex:y', root=self.root)
+            t.change(3, 'open', root=self.root)
+
+        with unittest.mock.patch.object(messages, 'send', side_effect=interleave):
+            self.assertEqual(t.deliver_due(self.root, 101), [1])
+        self.assertIsNone(t.listing(self.root)['open'][0]['taken_by'])
+
+    def test_queue_wait_needs_the_same_source_and_run_and_a_known_finish(self):
+        t = self.tickets
+        queue = dict(project='proj', started=10, source='alpha', state='RUNNING', finished_at=None)
+        (self.root / 'ledger.json').write_text(json.dumps({'queues': {'q': queue}}))
+        t.add('wait', self.folder, ['queues'], root=self.root)
+        finished = dict(queue, state='COMPLETED', finished_at=100)
+        for change in [dict(source='beta'), dict(started=11), dict(state='UNLISTED')]:
+            self.assertFalse(t.listing(self.root, queues={'q': {**finished, **change}})['open'][0]['ready'])
+        self.assertTrue(t.listing(self.root, queues={'q': finished})['open'][0]['ready'])
+
+    def test_codex_wait_selects_the_last_exhausted_window_and_rejects_past_resets(self):
+        from agent_bar.usage import codex_windows
+        rates = dict(primary=dict(window_minutes=300, used_percent=100, resets_at=200),
+                     secondary=dict(window_minutes=10080, used_percent=25, resets_at=500))
+        def reset(now):
+            limits = codex_windows(rates)
+            (self.root / 'snapshot.json').write_text(json.dumps({'usage': {'codex': {'limits': limits}}}))
+            return self.tickets.parse_after('reset:codex', None, self.root, now)['at']
+        self.assertEqual(reset(100), 200)
+        with self.assertRaisesRegex(ValueError, 'past'): reset(201)
+        rates['secondary']['used_percent'] = 100
+        self.assertEqual(reset(100), 500)
 
     def test_a_ticket_to_a_closed_chat_records_the_failure_and_tries_again_later(self):
         from agent_bar import messages

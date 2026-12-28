@@ -193,6 +193,16 @@ class Tracker:
                 warnings.append(f'Hook event error: {error}')
         # The monitor owns collection. We read only its local snapshot, never SMB
         # queue directories or worker logs, and only when it has changed.
+        source = str(self.queue_file.absolute())
+        queues = self.ledger.data['queues']
+        if 'queue_source' not in self.ledger.data:
+            for queue in queues.values(): queue['source'] = source
+            tickets.remember_queues(self.root, queues)
+        elif self.ledger.data['queue_source'] != source:
+            tickets.remember_queues(self.root, queues)
+            queues.clear()
+            self.queue_mtime, self.listed, self.tickets_read, self.workflow_result = 0, None, None, None
+        self.ledger.data['queue_source'] = source
         self.scheduler_status = 'off' if not self.scheduler else 'on' if self.queue_file.parent.exists() else 'missing'
         try:
             if self.scheduler_status != 'on': raise FileNotFoundError
@@ -200,7 +210,10 @@ class Tracker:
             values = queue_snapshot(self.queue_file) if stamp > self.queue_mtime else None
             # An empty snapshot is not evidence that the listed queues ended, but it is a fresh one.
             if values:
+                if any(q['id'] in queues and queues[q['id']].get('started') != q['started'] for q in values):
+                    tickets.remember_queues(self.root, queues)
                 for value in values:
+                    value['source'] = source
                     if (value['state'] not in ['COMPLETED', 'FAILED', 'KILLED'] or
                             value['started'] > self.ledger.data['since'] - 86400 or
                             value['id'] in self.ledger.data['queues']):
@@ -261,6 +274,7 @@ class Tracker:
     def prune(self, now):
         """Drop what closed chats, gone windows and long-seen queues leave behind, keeping anything still in use."""
         self.pruned_at = now
+        if self.listed is not None: tickets.remember_queues(self.root, self.ledger.data['queues'])
         self.ledger.prune(now, self.listed, {row['key'] for row in self.rows})
         for path in [*(self.root / 'windows').glob('*.json'), *(self.root / 'windows').glob('*.next')]:
             if path.suffix == '.json' and path.stem in self.windows: continue
@@ -492,16 +506,17 @@ class Tracker:
             try:
                 if row['provider'] == 'codex': await self.go_on(row['key'], automatic=True)
                 else: self.message_on(row['key'], limit, now)
-            except ValueError as error: print(f'Continuation failed for {row["key"]}: {error}', flush=True)
+            except (ValueError, OSError, sqlite3.Error) as error: print(f'Continuation failed for {row["key"]}: {error}', flush=True)
 
     def message_on(self, key, limit, now):
         """Send a Claude chat a usage limit stopped the note to go on, as its user, once: its waiter (started when the
         limit ended its turn) wakes it to read it. A refused send is tried again a minute later, three times."""
         try:
-            messages.send('user', key, continuation(AUTOMATIC_CONTINUE, limit, now, self.resume_note_hours), self.root, now, resume=True)
+            messages.send('user', key, continuation(AUTOMATIC_CONTINUE, limit, now, self.resume_note_hours), self.root, now,
+                          resume=True, occurrence=f"resume:{key}:{limit['at']}")
             limit['delivery'] = 'queued'
             limit.pop('delivery_error', None)
-        except ValueError as error:
+        except (ValueError, OSError, sqlite3.Error) as error:
             limit['delivery_error'] = str(error)
             limit['attempts'] = limit.get('attempts', 0) + 1
             limit['retry_at'] = now + 60

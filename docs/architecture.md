@@ -192,18 +192,22 @@ The panel calls the same CLI an agent uses. The CLI reads and writes `tickets.sq
 subject to the process check below.
 
 Wait conditions are resolved when the ticket is written. For a quota reset, the service snapshot supplies the
-time. For a project’s queues, the ledger supplies the outstanding IDs using the ticket folder’s `project_names`.
+time. A queue wait captures each outstanding ID, its monitor snapshot path and its launch time. The service
+records confirmed completions on waiting tickets before pruning or switching sources.
 A wait can also name a time directly or refer to another ticket by number.
 
 Readiness is calculated when tickets are listed. Dates are compared with the clock, queues with the ledger
-(a queue pruned from the ledger finished long ago), and ticket numbers with the open tickets. The service refreshes
+(missing and unlisted runs stay pending without a confirmed end), and ticket numbers with the open tickets. The service refreshes
 the listing in the snapshot when the database or queues change and every 30 seconds for time-based waits.
 Closed tickets are pruned after 30 days. Their numbers stay retired so a prompt or `ticket:` wait can’t refer to a
 different task later.
 
 A ticket with `deliver_to` names a chat to receive its text. On each pass the service checks which tickets are
-ready. Outside the collection loop, `tickets.deliver_due` sends them with `messages.send` under the author’s
-identity. A successful send closes a one-off ticket. For a `repeat`, the next date is counted from the original
+ready. Outside the collection loop, `tickets.deliver_due` claims each open revision immediately before sending.
+During dispatch, a status change reports that delivery is in progress. The inbox transaction records a receipt
+for that ticket revision or Claude continuation stop. A retry after an interrupted dispatch can recover the
+notification without creating another message, even after the original is read. Reopening and advancing a
+repeat each create a new revision. A successful send closes a one-off ticket. For a `repeat`, the next date is counted from the original
 `anchor`. After a gap, one overdue copy goes out and the schedule advances past the other missed deliveries.
 Failures stay on the ticket (`delivery_error`, `tried_at`) for a retry after ten minutes.
 

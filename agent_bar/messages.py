@@ -204,6 +204,8 @@ def connect(root=ROOT):
         id INTEGER PRIMARY KEY, at REAL NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
         sender_title TEXT, sender_project TEXT, recipient_title TEXT, recipient_project TEXT,
         body TEXT NOT NULL, read_at REAL)''')
+    # Receipts outlive the message body. A retry can arrive after the recipient read and pruned it.
+    connection.execute('CREATE TABLE IF NOT EXISTS deliveries (occurrence TEXT PRIMARY KEY, message_id INTEGER NOT NULL)')
     connection.execute('CREATE INDEX IF NOT EXISTS unread ON messages (recipient, read_at)')
     connection.execute('CREATE INDEX IF NOT EXISTS sender_time ON messages (sender, at)')
     connection.execute('CREATE INDEX IF NOT EXISTS peer_time ON messages (sender, recipient, at)')
@@ -274,7 +276,7 @@ def guard(connection, sender, recipient, human, now):
     return peer, hourly, max(human, reset)
 
 
-def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=None, resume=False):
+def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=None, resume=False, occurrence=None):
     """Message an open chat. The user sends only through a ticket they scheduled (`scheduled`, its number), which the
     service delivers: those messages are the user's requests, so no command run in a chat may send as the user. The
     loop guard does not count the user's own scheduled messages; their tickets repeat at most hourly. `resume`: the
@@ -287,47 +289,60 @@ def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=N
     if not body: raise ValueError('Empty message')
     if len(body) > LENGTH_LIMIT: raise ValueError(f'Messages are limited to {LENGTH_LIMIT} characters; point to a file instead')
     if recipient == sender: raise ValueError('A conversation cannot message itself')
+    with closing(connect(root)) as connection, connection:
+        connection.execute('BEGIN IMMEDIATE')
+        saved = occurrence and connection.execute('SELECT message_id FROM deliveries WHERE occurrence=?',
+                                                  (occurrence,)).fetchone()
+        if saved:
+            result = {'ok': True, 'id': saved[0], 'to': recipient}
+        else:
+            result = _enqueue(connection, sender, recipient, body, root, now, urgent, scheduled)
+            if occurrence:
+                connection.execute('INSERT INTO deliveries VALUES (?,?)', (occurrence, result['id']))
+    # The inbox is committed before any wake. Retrying an accepted request only reconciles its notification.
+    sync_wake(recipient, root)
+    if recipient.startswith('codex:'): result['delivery'] = wake_codex(recipient, root)
+    return result
+
+
+def _enqueue(connection, sender, recipient, body, root, now, urgent, scheduled):
     open_rows = {row['key']: row for row in agents(root)}
     if recipient not in open_rows:
         raise ValueError(f'{recipient} is not an open Claude Code or Codex conversation; `agent-bar agents` lists them')
     ledger = json.loads((Path(root) / 'ledger.json').read_text())
     human = ledger['conversations'].get(sender, {}).get('human_at', 0)
-    with closing(connect(root)) as connection, connection:
-        connection.execute('BEGIN IMMEDIATE')
-        limits = global_limits(connection, now)
-        peer, hourly, _ = guard(connection, sender, recipient, human, now) if sender != 'user' else (0, 0, 0)
-        limit, _ = hourly_limit(connection, sender, now, limits) if sender != 'user' else (HOURLY_LIMIT, None)
-        if peer >= limits['per_chat'] or hourly >= limit:
-            kind = 'peer' if peer >= limits['per_chat'] else 'hourly'
-            back = resumes(connection, sender, limit, now) if kind == 'hourly' else None
-            # Kept so the user can see what was held back, and is told; the refusal itself must not roll back.
-            connection.execute('INSERT INTO refusals (at, sender, recipient, kind, resumes_at) VALUES (?,?,?,?,?)',
-                               (now, sender, recipient, kind, back))
-            connection.commit()
-            if kind == 'peer':
-                raise ValueError(f'Not sent. Loop guard: {peer} messages to this conversation since your user last wrote to you. '
-                                 'This does not lift with time: sending resumes once your user writes to you again or allows another '
-                                 'round in Agent Bar. Your user has been notified.')
-            wait = max(60, round((back or now) - now))
-            raise ValueError(f'Not sent. Loop guard: {hourly} messages sent in the last hour, this conversation\'s limit. Sending '
-                             f'resumes in about {-(-wait // 60)} minutes, at {time.strftime("%H:%M", time.localtime(now + wait))}, or '
-                             'sooner if your user raises the limit in Agent Bar. Your user has been notified.')
-        # The user's own scheduled message belongs to the project of the chat it goes to.
-        mine = open_rows.get(sender, {}) if sender != 'user' else {'title': f'You (ticket #{scheduled})' if scheduled is not None
-                                                                            else 'You (resume after the limit reset)',
-                                                                   'project': open_rows[recipient]['project']}
-        # The newest row stays, so ids keep rising: wake marks compare them.
-        connection.execute('DELETE FROM messages WHERE read_at IS NOT NULL AND at<? AND id<(SELECT max(id) FROM messages)',
-                           (now - KEEP,))
-        connection.execute('DELETE FROM refusals WHERE at<?', (now - KEEP,))
-        cursor = connection.execute(
-            'INSERT INTO messages (at, sender, recipient, sender_title, sender_project, recipient_title, recipient_project, body, urgent)'
-            ' VALUES (?,?,?,?,?,?,?,?,?)', (now, sender, recipient, mine.get('title'), mine.get('project'),
-                                            open_rows[recipient]['title'], open_rows[recipient]['project'], body, int(urgent)))
-    sync_wake(recipient, root)
-    delivery = wake_codex(recipient, root) if recipient.startswith('codex:') else None
+    limits = global_limits(connection, now)
+    peer, hourly, _ = guard(connection, sender, recipient, human, now) if sender != 'user' else (0, 0, 0)
+    limit, _ = hourly_limit(connection, sender, now, limits) if sender != 'user' else (HOURLY_LIMIT, None)
+    if peer >= limits['per_chat'] or hourly >= limit:
+        kind = 'peer' if peer >= limits['per_chat'] else 'hourly'
+        back = resumes(connection, sender, limit, now) if kind == 'hourly' else None
+        # Kept so the user can see what was held back, and is told; the refusal itself must not roll back.
+        connection.execute('INSERT INTO refusals (at, sender, recipient, kind, resumes_at) VALUES (?,?,?,?,?)',
+                           (now, sender, recipient, kind, back))
+        connection.commit()
+        if kind == 'peer':
+            raise ValueError(f'Not sent. Loop guard: {peer} messages to this conversation since your user last wrote to you. '
+                             'This does not lift with time: sending resumes once your user writes to you again or allows another '
+                             'round in Agent Bar. Your user has been notified.')
+        wait = max(60, round((back or now) - now))
+        raise ValueError(f'Not sent. Loop guard: {hourly} messages sent in the last hour, this conversation\'s limit. Sending '
+                         f'resumes in about {-(-wait // 60)} minutes, at {time.strftime("%H:%M", time.localtime(now + wait))}, or '
+                         'sooner if your user raises the limit in Agent Bar. Your user has been notified.')
+    # The user's own scheduled message belongs to the project of the chat it goes to.
+    mine = open_rows.get(sender, {}) if sender != 'user' else {'title': f'You (ticket #{scheduled})' if scheduled is not None
+                                                                        else 'You (resume after the limit reset)',
+                                                               'project': open_rows[recipient]['project']}
+    # The newest row stays, so ids keep rising: wake marks compare them.
+    connection.execute('DELETE FROM messages WHERE read_at IS NOT NULL AND at<? AND id<(SELECT max(id) FROM messages)',
+                       (now - KEEP,))
+    connection.execute('DELETE FROM refusals WHERE at<?', (now - KEEP,))
+    cursor = connection.execute(
+        'INSERT INTO messages (at, sender, recipient, sender_title, sender_project, recipient_title, recipient_project, body, urgent)'
+        ' VALUES (?,?,?,?,?,?,?,?,?)', (now, sender, recipient, mine.get('title'), mine.get('project'),
+                                        open_rows[recipient]['title'], open_rows[recipient]['project'], body, int(urgent)))
     return {'ok': True, 'id': cursor.lastrowid, 'to': open_rows[recipient]['title'],
-            'remaining': limits['per_chat'] - peer - 1, **({'delivery': delivery} if delivery else {})}
+            'remaining': limits['per_chat'] - peer - 1}
 
 
 def reset_limit(first, second, root=ROOT, now=None):

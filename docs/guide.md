@@ -274,7 +274,8 @@ one queue (`queue:<id>`) or another ticket (`ticket:<number>`). Repeat `--after`
 
 Agent Bar records what you’re waiting for when you create the ticket. For `queues`, that means the queues outstanding
 in the project at that moment. For a provider reset, it uses the limit currently holding you up, or the weekly limit
-if none is binding. To specify the five-hour window yourself, use `reset:claude:session`.
+if none is binding. For two exhausted Codex limits, it waits for the later reset. A queue wait needs a
+confirmed finish from the same monitor and run. If the monitor changes, switch back to check that run. To specify the five-hour window yourself, use `reset:claude:session`.
 
 Tickets use the agent’s current folder unless you pass `--project`. **Start** prepares the prompt in a new Claude
 Code chat. Use **Copy** to paste it into another chat. Agents use `take` to claim work and `done` to close it.
@@ -295,7 +296,9 @@ to the 31st when it can. If your computer was off when deliveries were due, one 
 skipped.
 
 A one-off ticket closes on delivery. A repeating one stays under **Scheduled** until you drop it. If the chat has
-closed, the ticket shows why delivery failed and retries every 10 minutes.
+closed, the ticket shows why delivery failed and retries every 10 minutes. Dropping a ticket before dispatch
+cancels its send. Once dispatch starts, Agent Bar reports that delivery is in progress. A retry after a wake
+failure keeps the original inbox message.
 
 Click the clock beside a Claude or Codex chat to set the message, delivery time and optional repeat interval, or to
 inspect its schedule. With **Wake idle chats** off, the chat reads it on your next prompt.

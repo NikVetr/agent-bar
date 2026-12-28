@@ -158,6 +158,7 @@ class Ledger:
 
     def queue(self, value, observed):
         previous = self.data['queues'].get(value['id'], {})
+        if previous.get('started') != value.get('started'): previous = {}
         finished = previous.get('finished_at')
         counts = lambda queue: [queue.get(name) for name in ['done', 'total', 'failed', 'rerun']]
         changed = 'done' in previous and counts(value) != counts(previous)
