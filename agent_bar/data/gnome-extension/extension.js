@@ -587,6 +587,8 @@ function ticketMeta(ticket) {
 function ticketNote(ticket) {
     if (ticket.status === 'open' && ticket.deliver_to) {
         const to = `${PROVIDERS[ticket.deliver_to.split(':')[0]]?.[0] || '•'} ${ticket.deliver_title || ticket.deliver_to}`;
+        if (ticket.message_id) return `Delivered to ${to} as message #${ticket.message_id}. `
+            + (ticket.delivery_error ? `Notification failed: ${ticket.delivery_error}. Only the notification will retry.` : 'Notification pending.');
         if (ticket.delivery_error) return `Not sent to ${to} yet: ${ticket.delivery_error}. Tries again every 10 minutes.`;
         return `Sends to ${to} ${ticket.waiting?.length ? `when ${ticket.waiting.join(' and ')}` : 'now'}`
             + (ticket.sent_count ? ` · sent ${ticket.sent_count} time${ticket.sent_count === 1 ? '' : 's'}` : '');
@@ -598,6 +600,7 @@ function ticketNote(ticket) {
 
 // A ticket's status chip and its tone.
 function ticketStatus(ticket) {
+    if (ticket.message_id) return ['Delivered', ticket.delivery_error ? 'attention' : 'working'];
     if (ticket.status === 'open' && ticket.deliver_to) return ticket.delivery_error ? ['Not sent', 'failed'] : ['Scheduled', 'working'];
     if (ticket.status !== 'open') return {started: ['Started', 'working'], done: ['Done', 'finished'], dropped: ['Dropped', 'muted']}[ticket.status];
     return ticket.ready ? ['Ready', 'attention'] : ['Waiting', 'waiting'];

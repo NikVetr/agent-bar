@@ -913,6 +913,9 @@ test('tickets sent to a chat group as scheduled, say where they go, and count in
     assert.equal(f.context.ticketGroups(listing).map(([name, t]) => `${name}:${t.map(x => x.id)}`).join(' '), 'Ready:7 Scheduled:5,6');
     assert.equal(f.context.ticketNote(sent), 'Sends to ⌘ Reports when Mon Nov 23, 09:00, then every week · sent 2 times');
     assert.match(f.context.ticketNote(failed), /^Not sent to ⌘ Reports yet: codex:b is not an open chat/);
+    const accepted = {...failed, message_id: 29, delivery_error: 'marker unavailable'};
+    assert.equal(f.context.ticketStatus(accepted)[0], 'Delivered');
+    assert.match(f.context.ticketNote(accepted), /message #29.*Notification failed.*Only the notification will retry/);
     assert.equal([sent, failed].map(t => f.context.ticketStatus(t)[0]).join(), 'Scheduled,Not sent');
     assert.equal(f.context.countedTickets(listing, 'ready').map(t => t.id).join(), '6,7');
     assert.equal(f.context.scheduledFor(listing, 'codex:b').length, 2);

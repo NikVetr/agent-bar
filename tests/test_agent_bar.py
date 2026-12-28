@@ -2055,6 +2055,7 @@ class TicketTests(unittest.TestCase):
             t.add('once', root=self.root, to='claude:a', now=100)
             with unittest.mock.patch.object(messages, 'sync_wake', side_effect=OSError('unavailable')):
                 self.assertEqual(t.deliver_due(self.root, 110), [])
+            self.assertEqual(t.listing(self.root, 111)['open'][0]['message_id'], 1)
             self.assertEqual(len(messages.inbox('claude:a', self.root)['messages']), 1)
             self.assertEqual(t.deliver_due(self.root, 110 + t.RETRY), [1])
             self.assertEqual(messages.inbox('claude:a', self.root)['messages'], [])
@@ -2063,6 +2064,20 @@ class TicketTests(unittest.TestCase):
                 with self.assertRaises(SystemExit): t.deliver_due(self.root, 801)
             self.assertEqual(t.deliver_due(self.root, 802), [])
             self.assertEqual(t.deliver_due(self.root, 801 + t.RETRY), [1])
+            self.assertEqual(len(messages.inbox('claude:a', self.root)['messages']), 1)
+
+    def test_a_notification_retry_survives_a_reopened_prerequisite(self):
+        from agent_bar import messages
+        t = self.tickets
+        (self.root / 'ledger.json').write_text(json.dumps({'queues': {}, 'conversations': {}}))
+        with unittest.mock.patch.object(messages, 'SETTINGS', self.root / 'settings.json'):
+            t.add('first', root=self.root, now=100)
+            t.add('second', after=['ticket:1'], root=self.root, to='claude:a', now=101)
+            t.change(1, 'done', root=self.root, now=102)
+            with unittest.mock.patch.object(messages, 'sync_wake', side_effect=OSError('marker failed')):
+                self.assertEqual(t.deliver_due(self.root, 103), [])
+            t.change(1, 'open', root=self.root, now=104)
+            self.assertEqual(t.deliver_due(self.root, 103 + t.RETRY), [2])
             self.assertEqual(len(messages.inbox('claude:a', self.root)['messages']), 1)
 
     def test_claim_rejects_a_late_cancel_and_skips_cancelled_batch_entries(self):

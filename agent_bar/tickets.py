@@ -56,8 +56,13 @@ def connect(root=ROOT):
         project TEXT NOT NULL, folder TEXT, body TEXT NOT NULL, after TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL DEFAULT 'open', status_at REAL NOT NULL, taken_by TEXT, taken_title TEXT, note TEXT)''')
     columns = {column[1] for column in connection.execute('PRAGMA table_info(tickets)')}
-    for name, kind in DELIVERY:
-        if name not in columns: connection.execute(f'ALTER TABLE tickets ADD COLUMN {name} {kind}')
+    if any(name not in columns for name, _ in DELIVERY):
+        # A panel command and the service may be upgrading the same database.
+        with connection:
+            connection.execute('BEGIN IMMEDIATE')
+            columns = {column[1] for column in connection.execute('PRAGMA table_info(tickets)')}
+            for name, kind in DELIVERY:
+                if name not in columns: connection.execute(f'ALTER TABLE tickets ADD COLUMN {name} {kind}')
     return connection
 
 
@@ -202,6 +207,10 @@ def add(body, folder=None, after=(), who=None, root=ROOT, now=None, to=None, rep
             **({'to': target['title']} if target else {}), **({'repeat': repeat_label(repeat)} if repeat else {})}
 
 
+def occurrence(ticket):
+    return f"ticket:{ticket['id']}:{ticket['at']}:{ticket['revision']}"
+
+
 def due(ticket, now):
     """Whether a listed ticket should be sent now: ready, with a chat to go to, and not failed within RETRY."""
     return bool((ticket['ready'] or ticket.get('dispatching')) and ticket.get('deliver_to')
@@ -225,12 +234,12 @@ def deliver_due(root=ROOT, now=None):
                                       (now, number, revision, ticket['tried_at'])).rowcount: continue
             unclosed = {row[0] for row in connection.execute("SELECT id FROM tickets WHERE status IN ('open','started')")}
             queues = read_json(Path(root) / 'ledger.json', {'queues': {}})['queues']
-            if pending(ticket, queues, unclosed, now):
+            if not ticket.get('message_id') and pending(ticket, queues, unclosed, now):
                 connection.execute('UPDATE tickets SET dispatching=0, tried_at=NULL WHERE id=?', (number,))
                 continue
         try:
             messages.send(ticket['author'], ticket['deliver_to'], ticket['body'], root, now, scheduled=number,
-                          occurrence=f"ticket:{number}:{ticket['at']}:{revision}")
+                          occurrence=occurrence(ticket))
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             with closing(connect(root)) as connection, connection:
                 connection.execute('UPDATE tickets SET dispatching=0, delivery_error=? WHERE id=? AND revision=? AND tried_at=?',
@@ -353,13 +362,18 @@ def listing(root=ROOT, now=None, queues=None):
         rows = [dict(row) for row in connection.execute(
             "SELECT * FROM tickets WHERE status IN ('open', 'started') OR status_at>? ORDER BY id", (now - KEEP,))]
     unclosed = {row['id'] for row in rows if row['status'] in ('open', 'started')}
+    attempted = {occurrence(row): row for row in rows if row['status'] == 'open' and row['tried_at'] is not None}
+    for key, message_id in messages.receipts(attempted, root).items():
+        attempted[key]['message_id'] = message_id
     result = {'ok': True, 'open': [], 'closed': []}
     for row in rows:
         row['after'] = json.loads(row['after'])
         row['prompt'] = prompt(row)
         if row['status'] in ('open', 'started'):
             if row['tried_at'] is not None: row['retry_at'] = row['tried_at'] + RETRY
-            row['waiting'] = pending(row, queues, unclosed, now)
+            # The inbox already accepted this occurrence. A later change in
+            # prerequisites must not strand its notification or repeat schedule.
+            row['waiting'] = [] if row.get('message_id') else pending(row, queues, unclosed, now)
             row['ready'] = row['status'] == 'open' and not row['dispatching'] and not row['waiting']
             result['open'].append(row)
         else: result['closed'].append(row)

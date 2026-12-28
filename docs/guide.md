@@ -298,8 +298,8 @@ skipped.
 
 A one-off ticket closes on delivery. A repeating one stays under **Scheduled** until you drop it. If the chat has
 closed, the ticket shows why delivery failed and retries every 10 minutes. Dropping a ticket before dispatch
-cancels its send. Once dispatch starts, Agent Bar reports that delivery is in progress. A retry after a wake
-failure keeps the original inbox message.
+cancels its send. Once dispatch starts, Agent Bar reports that delivery is in progress. If a wake fails after
+delivery, the ticket shows the inbox message number. Only the notification retries.
 
 Click the clock beside a Claude or Codex chat to set the message, delivery time and optional repeat interval, or to
 inspect its schedule. With **Wake idle chats** off, the chat reads it on your next prompt.

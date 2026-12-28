@@ -685,9 +685,10 @@ views.Tickets = async (parent, snap) => {
         let status = t.ready ? 'Ready' : t.status;
         if (scheduled) {
             status = t.dispatching ? 'Sending' : t.delivery_error ? 'Delivery failed' : 'Scheduled';
+            if (t.message_id) status = 'Delivered · Message #' + t.message_id;
             status += ' · To ' + (t.deliver_title || t.deliver_to);
             if (t.delivery_error && !t.dispatching) {
-                status += ' · ' + t.delivery_error;
+                status += (t.message_id ? ' · Notification failed · ' : ' · ') + t.delivery_error;
                 if (t.retry_at) status += ' · Retry ' + fmtDate(t.retry_at);
             }
         }

@@ -276,6 +276,14 @@ def guard(connection, sender, recipient, human, now):
     return peer, hourly, max(human, reset)
 
 
+def receipts(occurrences, root):
+    """Inbox IDs of attempted deliveries, retained even after the messages themselves are pruned."""
+    if not occurrences or not (Path(root) / 'messages.sqlite').exists(): return {}
+    with closing(connect(root)) as connection:
+        return {key: row[0] for key in occurrences
+                if (row := connection.execute('SELECT message_id FROM deliveries WHERE occurrence=?', (key,)).fetchone())}
+
+
 def send(sender, recipient, body, root=ROOT, now=None, urgent=False, scheduled=None, resume=False, occurrence=None):
     """Message an open chat. The user sends only through a ticket they scheduled (`scheduled`, its number), which the
     service delivers: those messages are the user's requests, so no command run in a chat may send as the user. The
