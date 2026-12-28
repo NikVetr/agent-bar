@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,16 +7,17 @@ name = "agent-bar"
 version = "0.2.0"
 description = "Your open AI coding agent chats in your menu bar: which need review, which are working, and their queues, repositories and messages."
 readme = "README.md"
-license = {text = "GPL-2.0-or-later"}
+license = "GPL-2.0-or-later"
 requires-python = ">=3.10"
 dependencies = []
-classifiers = ["License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)", "Operating System :: OS Independent"]
+classifiers = ["Operating System :: OS Independent"]
 
 [project.scripts]
 agent-bar = "agent_bar.__main__:main"
 
 [tool.setuptools]
 packages = ["agent_bar"]
+include-package-data = false
 
 [tool.setuptools.package-data]
 agent_bar = ["data/gnome-extension/*", "data/vscode-bridge/*", "data/skills/*/*", "data/prices.json"]
