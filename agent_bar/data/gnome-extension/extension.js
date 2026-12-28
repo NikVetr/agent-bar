@@ -302,7 +302,7 @@ function nodeQueueLines(queue, now = Date.now() / 1000) {
     const progress = [queue.project, queue.started && `running ${duration(Math.max(0, Math.round(now - queue.started)))}`,
         Number.isFinite(queue.total) && `${queue.done} / ${queue.total} done`, queue.failed > 0 && `${queue.failed} failed`,
         Number.isFinite(queue.workers) && `${queue.workers} ${queue.workers === 1 ? 'worker' : 'workers'} in the pool`,
-        queue.eta && `ETA ${clockText(queue.eta, now)}`];
+        Number.isFinite(queue.eta) && queue.eta >= 0 && `ETA ${duration(queue.eta)}`];
     return [here, progress].map(parts => parts.filter(Boolean).join(' · '));
 }
 
@@ -315,7 +315,12 @@ function nodeStateLines(state, now = Date.now() / 1000) {
     if (state.enabled === false) lines.push(['Turned off in the pool', true]);
     if (state.admission && state.admission !== 'enabled') lines.push([`Admission ${state.admission}`, true]);
     if (state.owner && state.owner !== 'off') lines.push([OWNER_STATES[state.owner] || `Owner ${state.owner}`, state.owner !== 'idle']);
-    if (state.away) lines.push([`Away${state.away_window ? ` ${state.away_window}` : ''}`, false]);
+    if (state.away) {
+        const away = state.away_window;
+        const reason = typeof away === 'string' ? away : away?.reason;
+        const until = away?.away_until ? ` until ${clockText(away.away_until, now)}` : '';
+        lines.push([`Away${until}${reason ? ' · ' + reason : ''}`, false]);
+    }
     if (Number.isFinite(state.cpu_units)) {
         // Each against its base when the scheduler has lowered it.
         lines.push([`Budget ${state.cpu_units}${state.cpu_units < state.base_cpu_units ? ` of ${state.base_cpu_units}` : ''} CPU slots · `
@@ -356,6 +361,28 @@ function queueDetail(queue) {
 function activeQueueWorkers(queue) {
     if (TERMINAL.has(queue.state)) return 0;
     return (queue.workers || '').split(' ')[0].split('-').reduce((n, v) => n + (Number(v) || 0), 0);
+}
+
+function queueWorkerCounts(queues) {
+    const counts = new Map();
+    for (const queue of queues)
+        counts.set(queue.project, (counts.get(queue.project) || 0) + activeQueueWorkers(queue));
+    return counts;
+}
+
+function workerCount(n) {
+    return `${n} ${n === 1 ? 'worker' : 'workers'}`;
+}
+
+// Keep the controls and their drafts mounted as the collector reports progress.
+function updateQueueProgress({chip, fill, jobs, detail}, queue) {
+    const style = stateStyle(queue.state);
+    chip.text = queue.state;
+    chip.style_class = `tracker-chip tracker-chip-${style}`;
+    fill.style_class = `tracker-progress-fill tracker-progress-${style}`;
+    fill.set_width(px(QUEUE_BAR * Math.min(100, Math.max(0, queue.pct)) / 100));
+    jobs.text = queueCount(queue);
+    detail.clutter_text.set_markup([queueStatus(queue, true), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · '));
 }
 
 // What a queue's progress line says after its bar: failures, then how it is going or how it ended. As Pango markup
@@ -1662,6 +1689,7 @@ class ProjectLayout {
 class Tracker {
     enable() {
         this._enabled = true;
+        this._snapshotEtag = null;
         // A screen lock disables and re-enables this same object; disable() destroyed these widgets.
         this._side = this._sidePanel = this._schedule = this._checklistView = this._hostView = null;
         this._body = this._scroll = this._pickerList = this._clusterCards = this._clusterBarSignature = this._quotaSignature = null;
@@ -1994,12 +2022,23 @@ class Tracker {
         return this._settings?.[key] ?? fallback;
     }
 
+    _readSettings() {
+        try {
+            const [, bytes] = GLib.file_get_contents(CONFIG);
+            const saved = JSON.parse(ByteArray.toString(bytes));
+            if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('Expected a settings object');
+            return saved;
+        } catch (error) {
+            if (error.matches?.(GLib.FileError, GLib.FileError.NOENT)) return {};
+            throw error;
+        }
+    }
+
     _loadSettings() {
         this._settings = {};
         this._settingsError = null;
         try {
-            const [, bytes] = GLib.file_get_contents(CONFIG);
-            const saved = JSON.parse(ByteArray.toString(bytes));
+            const saved = this._readSettings();
             for (const [, key, , , fallback, options] of SETTINGS) {
                 const valid = value => options.some(([option]) => option === value);
                 if (Array.isArray(fallback) ? Array.isArray(saved[key]) && saved[key].every(valid) : valid(saved[key]))
@@ -2010,7 +2049,7 @@ class Tracker {
             if (snoozes && typeof snoozes === 'object' && Object.values(snoozes).every(until => until === null || Number.isFinite(until)))
                 this._settings.clusterSnoozed = snoozes;
         } catch (error) {
-            if (!error.matches?.(GLib.FileError, GLib.FileError.NOENT)) this._settingsError = `Settings unreadable: ${error.message}`;
+            this._settingsError = `Settings unreadable: ${error.message}`;
         }
     }
 
@@ -2038,9 +2077,19 @@ class Tracker {
     }
 
     _saveSetting(key, value) {
+        try {
+            // Preserve collector-only settings, especially the queue monitor path.
+            const saved = this._readSettings();
+            saved[key] = value;
+            GLib.mkdir_with_parents(GLib.path_get_dirname(CONFIG), 0o700);
+            GLib.file_set_contents(CONFIG, JSON.stringify(saved, null, 1));
+        } catch (error) {
+            this._settingsError = `Could not save settings: ${error.message}`;
+            Main.notifyError('Agent Bar', this._settingsError);
+            return;
+        }
+        this._settingsError = null;
         this._settings[key] = value;
-        GLib.mkdir_with_parents(GLib.path_get_dirname(CONFIG), 0o700);
-        GLib.file_set_contents(CONFIG, JSON.stringify(this._settings, null, 1));
         this._applySettings();
     }
 
@@ -3581,11 +3630,21 @@ class Tracker {
                 if (this._button.menu.isOpen && this._view === 'queues' && !this._page &&
                     snapshot.queue_updated !== this._menuSnapshot?.queue_updated) {
                     this._menuSnapshot = snapshot;
-                    if (!this._queueById || snapshot.queues.length !== this._queueById.size || snapshot.queues.some(
-                        /** @param {{id:string, number:number|null}} q */ q => q.number !== this._queueById?.get(q.id)?.number))
+                    if (!this._queueById || snapshot.queues.length !== this._queueById.size || snapshot.queues.some(q => {
+                        const old = this._queueById.get(q.id);
+                        return !old || ['number', 'counted', 'project', 'label', 'source', 'started'].some(k => q[k] !== old[k])
+                            || TERMINAL.has(old.state) !== TERMINAL.has(q.state);
+                    }))
                         this._later(() => this._renderRows());
                     else {
-                        for (const queue of snapshot.queues) this._queueById.set(queue.id, queue);
+                        const workers = queueWorkerCounts(snapshot.queues);
+                        for (const queue of snapshot.queues) {
+                            this._queueById.set(queue.id, queue);
+                            const widgets = this._gateRows?.get(queue.id);
+                            if (widgets) updateQueueProgress(widgets, queue);
+                        }
+                        for (const [project, body] of this._queueSections || [])
+                            body.setContext(workerCount(workers.get(project) || 0));
                         this._updateQueueGates();
                     }
                 }
@@ -4298,6 +4357,10 @@ class Tracker {
         if (controls) header.add_child(controls);
         section.addMenuItem(header);
         const body = new PopupMenu.PopupMenuSection();
+        body.setContext = value => {
+            location.text = value;
+            button.accessible_name = `${title}, ${value}, ${summary}`;
+        };
         section.addMenuItem(body);
         const apply = () => {
             const collapsed = layout.collapsed(key);
@@ -4326,7 +4389,7 @@ class Tracker {
         if (kept > 0) this._scrollTo(kept);
         this._renderedPlace = place;
         this._releaseFocus(this._button.menu, this._section.actor);
-        this._gateRows = null;
+        this._gateRows = this._queueSections = null;
         this._gateWarning = null;
         this._section.removeAll();
         if (!this._projectLayouts.has(this._view)) this._projectLayouts.set(this._view, new ProjectLayout(this._view));
@@ -4467,54 +4530,58 @@ class Tracker {
         if (problems.length && this._enabled) Main.notifyError('Agent Bar', problems.join('\n'));
     }
 
-    // Puts `text` at the end of the chat's input box, after any draft, by pasting it. The keys reach whichever window
-    // has focus, so they go only while the chat's window, just brought forward with the cursor in its input box, still
-    // has it and nobody is typing; otherwise the text is left on the clipboard to paste.
+    // Copy the draft and append via Paste only while the original editor still has focus.
     async _appendToInput(row, text, focused) {
         const clipboard = St.Clipboard.get_default(), CLIPBOARD = St.ClipboardType.CLIPBOARD;
         const read = () => new Promise(resolve => clipboard.get_text(CLIPBOARD, (_, value) => resolve(value)));
         const win = this._findWindow(this._snapshot.windows.find(w => w.id === row.window), false);
+        const title = win?.get_title();
         const idle = global.backend.get_core_idle_monitor();
-        for (let i = 0; i < 30 && idle.get_idletime() < 600; i++) await this._delay(100);
-        // Idle for half a second, or, after our own keys, since the last of them.
-        const ready = () => this._enabled && focused && win && global.display.focus_window === win
+        for (let i = 0; i < 30 && this._enabled && idle.get_idletime() < 600; i++) await this._delay(100);
+        if (!this._enabled) return;
+        const ready = () => this._enabled && focused && win && global.display.focus_window === win && win.get_title() === title
             && idle.get_idletime() >= Math.min(500, (GLib.get_monotonic_time() - (this._keysAt || 0)) / 1000 - 30);
-        const leave = () => {
+        if (!ready()) {
             clipboard.set_text(CLIPBOARD, text);
-            if (this._enabled) Main.notify('Agent Bar', `${row.project}: "${text}" is on the clipboard; paste it into the chat's input box`);
-        };
-        if (!ready()) return leave();
+            Main.notify('Agent Bar', `${row.project}: "${text}" is on the clipboard; paste it into the chat's input box`);
+            return;
+        }
         const saved = await read();
         const marker = `agent-bar:${GLib.uuid_string_random()}`;
-        clipboard.set_text(CLIPBOARD, marker);
-        // Copy the draft, if any, then put the cursor back at its end at once, so it is never left selected.
         const {KEY_Control_L: CTRL, KEY_Shift_L: SHIFT, KEY_End: END, KEY_Home: HOME} = Clutter;
-        await this._keys([CTRL, END], [CTRL, SHIFT, HOME], [CTRL, Clutter.KEY_c], [CTRL, END]);
-        await this._delay(250);
-        const copied = await read();
-        const draft = copied === marker ? '' : copied || '';
-        if (!ready()) {
-            clipboard.set_text(CLIPBOARD, saved ?? '');
-            return leave();
+        let owned = null, pasted = false;
+        try {
+            if (!ready()) return;
+            owned = marker;
+            clipboard.set_text(CLIPBOARD, owned);
+            if (!await this._keys(ready, [CTRL, END], [CTRL, SHIFT, HOME], [CTRL, Clutter.KEY_c], [CTRL, END])) return;
+            await this._delay(250);
+            const copied = await read();
+            if (!ready()) return;
+            const draft = copied === marker ? '' : copied || '';
+            owned = (!draft.trim() ? '' : draft.endsWith('\n') ? '\n' : '\n\n') + text;
+            clipboard.set_text(CLIPBOARD, owned);
+            await this._delay(50);
+            if (!await this._keys(ready, [CTRL, END]) || await read() !== owned) return;
+            pasted = await this._keys(ready, [CTRL, Clutter.KEY_v]);
+            if (pasted) await this._delay(300);
+        } finally {
+            if (owned !== null && await read() === owned) clipboard.set_text(CLIPBOARD, saved ?? '');
+            if (!pasted && this._enabled) Main.notify('Agent Bar', `${row.project}: Continue cancelled because the editor or clipboard changed`);
         }
-        clipboard.set_text(CLIPBOARD, (!draft.trim() ? '' : draft.endsWith('\n') ? '\n' : '\n\n') + text);
-        await this._delay(50);
-        await this._keys([CTRL, END], [CTRL, Clutter.KEY_v]);
-        await this._delay(300);
-        // Text the clipboard held comes back; anything else it held is gone.
-        clipboard.set_text(CLIPBOARD, saved ?? '');
     }
 
-    // Key chords pressed as on a keyboard, for the window with focus.
-    async _keys(...chords) {
+    async _keys(ready, ...chords) {
         this._keyboard ??= Clutter.get_default_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         for (const chord of chords) {
+            if (!ready()) return false;
             for (const key of chord) this._keyboard.notify_keyval(GLib.get_monotonic_time(), key, Clutter.KeyState.PRESSED);
             for (const key of [...chord].reverse()) this._keyboard.notify_keyval(GLib.get_monotonic_time(), key, Clutter.KeyState.RELEASED);
+            this._keysAt = GLib.get_monotonic_time();
             await this._delay(40);
         }
-        this._keysAt = GLib.get_monotonic_time();
+        return true;
     }
 
     // The tab without ROTA: how to get it, or remove the tab (Settings › Integrations restores it).
@@ -4695,9 +4762,8 @@ class Tracker {
         const described = this._controls;
         // Queues the scheduler can still change, by their id in the queue snapshot.
         const controlled = new Map((described?.queues || []).filter(queue => queue.controls?.length).map(queue => [queue.snapshot_id, queue]));
-        const workersByProject = new Map();
-        for (const queue of snapshot.queues)
-            workersByProject.set(queue.project, (workersByProject.get(queue.project) || 0) + activeQueueWorkers(queue));
+        this._queueSections = new Map();
+        const workersByProject = queueWorkerCounts(snapshot.queues);
         if (this._controlsError) this._section.addMenuItem(this._item(this._controlsError, 'tracker-warning'));
         else if (described && !described.coordinator?.reachable)
             this._section.addMenuItem(this._item(`Scheduler controls unavailable: ${described.coordinator?.error || 'its coordinator is unreachable'}`,
@@ -4716,9 +4782,10 @@ class Tracker {
                 controls.add_child(clear);
             }
             if (window) controls.add_child(this._windowControls(window.id, snapshot));
-            const body = this._projectSection(`queue:${project}`, project, `${workers} ${workers === 1 ? 'worker' : 'workers'}`,
+            const body = this._projectSection(`queue:${project}`, project, workerCount(workers),
                 `since last turn ${count.done} / ${count.total} finished${earlier ? ` · ${earlier} earlier` : ''}`, !!count.done,
                 controls.get_n_children() ? controls : null);
+            this._queueSections.set(project, body);
             for (const queue of items) {
                 const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
                 item._ornamentLabel?.hide();
@@ -4745,18 +4812,17 @@ class Tracker {
                     line.add_child(this._controlsToggle(`queue:${entity.id}`, queue.label, entity, editor,
                         section => this._fillControls(section, {kind: 'queue', id: entity.id}, entity, true)));
                 }
-                line.add_child(new St.Label({text: queue.state, style_class: `tracker-chip tracker-chip-${stateStyle(queue.state)}`}));
+                const chip = new St.Label();
+                line.add_child(chip);
                 const progress = new St.BoxLayout({style_class: 'tracker-progress-line'});
                 const track = new St.Widget({style_class: 'tracker-progress', y_align: Clutter.ActorAlign.CENTER});
-                const fill = new St.Widget({style_class: `tracker-progress-fill tracker-progress-${stateStyle(queue.state)}`});
-                fill.set_width(px(QUEUE_BAR * Math.min(100, Math.max(0, queue.pct)) / 100));
+                const fill = new St.Widget();
                 track.add_child(fill);
                 progress.add_child(track);
                 // Its jobs done, right of the bar and kept whole; the status after it wraps.
-                progress.add_child(new St.Label({text: queueCount(queue), y_align: Clutter.ActorAlign.CENTER, style_class: 'tracker-detail'}));
-                const status = [queueStatus(queue, true), queue.counted ? '' : 'before last turn'].filter(Boolean).join(' · ');
+                const jobs = new St.Label({y_align: Clutter.ActorAlign.CENTER, style_class: 'tracker-detail'});
+                progress.add_child(jobs);
                 const detail = new St.Label({style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-                detail.clutter_text.set_markup(status);
                 // Wrapped, not cut short, so its ETA always shows.
                 detail.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
                 detail.clutter_text.line_wrap = true;
@@ -4778,7 +4844,9 @@ class Tracker {
                 label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 extra.add_child(text ? this._tooltip(label, `${text}\nGPU slots show reserved capacity.`) : label);
                 const gates = new St.BoxLayout({style_class: 'tracker-queue-gates', y_align: Clutter.ActorAlign.CENTER, visible: false});
-                this._gateRows.set(queue.id, {box: gates, rowNumber});
+                const widgets = {box: gates, rowNumber, chip, fill, jobs, detail};
+                updateQueueProgress(widgets, queue);
+                this._gateRows.set(queue.id, widgets);
                 extra.add_child(gates);
                 const shown = () => { extra.visible = !!text || gates.visible; };
                 gates.connect('notify::visible', shown);
@@ -5618,6 +5686,7 @@ class Tracker {
         footer.add_child(cancel);
         const add = new St.Button({label: 'Add ticket', can_focus: true, style_class: 'tracker-control-primary', y_align: Clutter.ActorAlign.CENTER});
         add.connect('clicked', () => {
+            if (!add.reactive) return;
             if (!draft.text.trim()) {
                 note.text = 'Write what the ticket is for first';
                 note.style_class = 'tracker-warning';
@@ -5627,6 +5696,8 @@ class Tracker {
             const args = ['add', ...draft.folder ? ['--project', draft.folder] : [], ...draft.waits.flatMap(wait => ['--after', wait]),
                 ...draft.date.trim() ? ['--after', `date:${draft.date.trim()}`] : [], ...draft.to ? ['--to', draft.to] : [],
                 ...draft.to && draft.repeat ? ['--repeat', draft.repeat] : [], '--', draft.text];
+            add.reactive = false;
+            add.label = 'Adding…';
             this._ticketAction(args, () => { this._ticketDraft = null; });
         });
         footer.add_child(add);

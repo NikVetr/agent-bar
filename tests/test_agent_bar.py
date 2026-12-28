@@ -105,6 +105,8 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(result['projects'], [{'project': 'test', 'jobs': 0, 'fixed_slots': 3,
                                               'cpu_slots': 3, 'memory_mib': None}])
         self.assertTrue(result['incomplete_fixed_slots'])
+        snapshot['scheduler'] = {'ok': True, 'pool': {'id': 'active'}, 'hosts': [{'id': 'b'}]}
+        self.assertEqual(node('a', snapshot, rota='/nonexistent-rota-state')['projects'], result['projects'])
 
     def test_navigation_cutoff_preserves_newer_and_other_completions(self):
         for key in ['codex:a', 'claude:b']:

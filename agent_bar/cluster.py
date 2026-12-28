@@ -53,7 +53,9 @@ def allocations(snapshot, host_id, now):
         raise ValueError('The scheduler has no current report from this node')
     queues, daemon = {}, None
     if pool.get('id'):
-        daemon = read_reservations(snapshot, host_id, pool, queues, now)
+        # Hosts outside the adaptive pool can still run fixed workers. They have no reservation report.
+        if 'hosts' not in scheduler or any(h['id'] == host_id for h in scheduler['hosts']):
+            daemon = read_reservations(snapshot, host_id, pool, queues, now)
     elif pool.get('state') != 'INACTIVE':
         raise ValueError('No current scheduler pool')
     # Fixed worker pools publish slot counts in host order, without per-job memory samples.

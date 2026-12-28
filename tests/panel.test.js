@@ -23,11 +23,11 @@ function fixture() {
     };
     const ctx = vm.createContext({
         imports: {
-            gi: {GLib: {get_home_dir: () => '/home/test', build_filenamev: a => a.join('/'), find_program_in_path: () => null},
+            gi: {St: {}, Clutter: {}, Gio: {}, GLib: {get_home_dir: () => '/home/test', build_filenamev: a => a.join('/'), find_program_in_path: () => null},
                 Meta: {MaximizeFlags: {BOTH: 3}}},
             ui: {main: {layoutManager: {primaryIndex: 0,
                 monitors: [{x: 0, y: 0, width: 1280, height: 800}, {x: 1280, y: 0, width: 1280, height: 800}]},
-                activateWindow: () => calls.push(['focus']), notifyError: (_title, error) => errors.push(error)},
+                activateWindow: () => calls.push(['focus']), notify: () => {}, notifyError: (_title, error) => errors.push(error)},
                 panelMenu: {}, popupMenu: {}, checkBox: {},
                 messageTray: {Notification: class {
                     constructor(_source, title, body) { Object.assign(this, {title, body, actions: []}); }
@@ -49,6 +49,69 @@ function fixture() {
         _run: async args => { calls.push(Array.from(args)); return {ok: true}; }});
     return {tracker, win, calls, errors, snapshot, context: ctx, row: {key: 'codex:one', window: window.id}};
 }
+
+test('Continue checks focus before each chord and respects a newer clipboard', async () => {
+    for (const change of ['read', 'chord', 'paste', 'tab', 'clipboard', 'none']) {
+        const f = fixture();
+        const {global, imports} = f.context;
+        global.display.focus_window = f.win;
+        global.backend = {get_core_idle_monitor: () => ({get_idletime: () => 1024})};
+        let clipboard = 'previous';
+        const keys = [];
+        Object.assign(imports.gi.St, {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({
+            get_text: (_, callback) => {
+                if (change === 'read') global.display.focus_window = null;
+                callback(null, clipboard);
+            },
+            set_text: (_, text) => { clipboard = text; },
+        })}});
+        Object.assign(imports.gi.GLib, {uuid_string_random: () => 'unique', get_monotonic_time: () => 9000000});
+        Object.assign(imports.gi.Clutter, {KEY_Control_L: 'Ctrl', KEY_End: 'End', KEY_c: 'C', KEY_v: 'V', KeyState: {PRESSED: 1, RELEASED: 0}});
+        f.tracker._keyboard = {notify_keyval: (_, key, state) => {
+            assert.equal(global.display.focus_window, f.win);
+            if (state) keys.push(key);
+        }};
+        f.tracker._delay = async ms => {
+            if (change === 'chord' && ms === 40 || change === 'paste' && ms === 50) global.display.focus_window = null;
+            if (change === 'tab' && ms === 50) f.win.get_title = () => 'Other tab';
+            if (change === 'clipboard' && ms === 50) clipboard = 'new copy';
+        };
+        await f.tracker._appendToInput(f.row, 'continue', true);
+        assert.equal(keys.includes('V'), change === 'none');
+        assert.equal(clipboard, change === 'clipboard' ? 'new copy' : 'previous');
+    }
+});
+
+test('progress-only queue updates refresh the existing row and worker totals', () => {
+    const f = fixture();
+    f.context.imports.gi.GLib.markup_escape_text = value => value;
+    const widgets = {chip: {text: ''}, fill: {width: 0, set_width(n) { this.width = n; }}, jobs: {text: ''},
+        detail: {clutter_text: {text: '', set_markup(value) { this.text = value; }}}};
+    const queue = {project: 'demo', state: 'RUNNING', workers: '2-1 P50', done: 6, total: 10, pct: 60, eta: 600, counted: true};
+    f.context.updateQueueProgress(widgets, queue);
+    assert.equal(widgets.jobs.text, '6 / 10 · 60.0%');
+    assert.equal(widgets.fill.width, 108);
+    assert.match(widgets.detail.clutter_text.text, /3 workers.*ETA 10m/);
+    assert.equal(f.context.queueWorkerCounts([queue]).get('demo'), 3);
+    f.context.updateQueueProgress(widgets, {...queue, state: 'DRAINING', pct: 90, done: 9});
+    assert.equal(widgets.chip.text, 'DRAINING');
+    assert.equal(widgets.fill.width, 162);
+});
+
+test('saving panel preferences preserves the queue source and refuses malformed settings', () => {
+    const f = fixture();
+    let value = '{"queueSnapshot":"custom.tsv"}';
+    Object.assign(f.context.imports.gi.GLib, {file_get_contents: () => [true, value], FileError: {NOENT: 1},
+        mkdir_with_parents() {}, path_get_dirname() {}, file_set_contents: (_, text) => { value = text; }});
+    f.tracker._settings = {};
+    f.tracker._applySettings = () => {};
+    f.tracker._saveSetting('wake', true);
+    assert.deepEqual(JSON.parse(value), {queueSnapshot: 'custom.tsv', wake: true});
+    value = '{';
+    f.tracker._saveSetting('wake', false);
+    assert.equal(value, '{');
+    assert.equal(f.errors.length, 1);
+});
 
 test('bring selects the exact chat and acknowledges only after success; second click returns', async () => {
     const f = fixture();
@@ -1128,6 +1191,9 @@ test("a node's tooltip lists its job slots by project, and its dropdown its queu
     assert.deepEqual([...nodeQueueLines({jobs: 6, cpu_slots: 6, memory_mib: 3072, project: 'omics', started: now - 7500,
         done: 40, total: 120, failed: 0, workers: 18, eta: null}, now)],
         ['6 jobs here · CPU 6 · memory 3 GiB', 'omics · running 2h 5m · 40 / 120 done · 18 workers in the pool']);
+    assert.match(nodeQueueLines({eta: 600, memory_mib: null}, now)[1], /ETA 10m/);
+    assert.equal(nodeStateLines({reachable: true, away: true, away_window: {reason: 'travel', away_until: now + 3600}}, now)[0][0],
+        'Away until 4:00 PM · travel');
     const state = {reachable: true, unavailable: null, enabled: true, admission: 'enabled', owner: 'active', cpu_units: 6, base_cpu_units: 8,
         memory_mib: 14336, base_memory_mib: 14336, gpu_units: 0, away: false, load: [7.25, 6, 5.5], swap_bytes: 5 * 1024 ** 3,
         mount: {state: 'mounted', since: now - 3600}};
