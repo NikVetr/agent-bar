@@ -123,7 +123,9 @@ reasons for review are separate fields, as is the state of its project’s queue
   `~/.claude/projects`, subagents included) and Codex `token_count` events, read from saved offsets like the usage
   pass, priced with `data/prices.json` merged with `~/.config/agent-bar/prices.json`. A Claude reply written once per
   content block counts once (message and request ID). A Codex response counts when its thread's running total moves,
-  using that response's own tokens, so repeated readings and continuation files add nothing. Totals go to
+  using that response's own tokens. `cost-events.sqlite` stores the file offsets and priced usage records in
+  one transaction. Replacing or truncating a source removes its contributions. Each reply or thread total counts
+  once across files and service restarts. The cache contains no message text. Totals go to
   `costs.json` per local day, provider and model (15 days) and per chat; a change to the effective prices counts
   everything again. The snapshot carries the summary and the open chats' totals.
 - **Checklists** (`checklists.py`): every 30 s, the task checklists in the open projects' `tmp/agent/checklists/`,

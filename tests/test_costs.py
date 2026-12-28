@@ -65,6 +65,38 @@ class CostTests(unittest.TestCase):
         other.write_text(codex_lines('mystery-model', [(10, {'total_tokens': 10})]))
         self.assertEqual(self.refresh()['unpriced'], {'codex:mystery-model': 10})
 
+    def test_replacement_and_continuation_reconcile_with_a_fresh_count(self):
+        sid = '01a1efe2-a86c-71c3-9881-0732b8af12b6'
+        first = self.home / f'.codex/sessions/2026/11/20/rollout-2026-11-20T10-00-00-{sid}.jsonl'
+        first.parent.mkdir(parents=True)
+        second = first.with_name(f'{first.stem}_{sid}.jsonl')
+        last = {'input_tokens': 1_000_000}
+        original = codex_lines('gpt-6.2-astra', [(1_000_000, last)])
+        first.write_text(original)
+        self.assertEqual(self.refresh()['week'], 8)
+        replacement = first.with_suffix('.new')
+        replacement.write_text(original)
+        replacement.replace(first)
+        self.assertEqual(self.refresh()['week'], 8)
+        second.write_text(codex_lines('gpt-6.2-astra', [(1_000_000, last), (2_000_000, last)]))
+        self.assertEqual(self.refresh()['week'], 16)
+        self.reader = costs.Costs()
+        second.write_text(original)
+        self.assertEqual(self.refresh()['week'], 8)
+        first.unlink()
+        clean = self.root / 'clean'
+        clean.mkdir()
+        self.assertEqual(self.refresh(), costs.Costs().refresh(self.home, clean, self.now, override=self.override))
+
+    def test_claude_fork_does_not_rebill_a_reply_after_restart(self):
+        first = self.home / '.claude/projects/p/first.jsonl'
+        first.parent.mkdir(parents=True)
+        first.write_text(claude_line('one', {'input_tokens': 1_000_000}))
+        self.assertEqual(self.refresh()['week'], 4)
+        self.reader = costs.Costs()
+        first.with_name('fork.jsonl').write_text(first.read_text())
+        self.assertEqual(self.refresh()['week'], 4)
+
     def test_an_override_adds_prices_and_recounts(self):
         transcript = self.home / '.claude/projects/p/s1.jsonl'
         transcript.parent.mkdir(parents=True)

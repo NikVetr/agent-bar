@@ -121,7 +121,7 @@ def load(root=ROOT):
     try: data = json.loads((Path(root) / HISTORY).read_text())
     except (OSError, ValueError): data = {}
     return {'current': data.get('current') or {}, 'series': data.get('series') or {}, 'offsets': data.get('offsets') or {},
-            'fetch': data.get('fetch') or {}}
+            'stamps': data.get('stamps') or {}, 'fetch': data.get('fetch') or {}}
 
 
 def record(series, key, at, limit):
@@ -158,14 +158,18 @@ def refresh(home=None, root=ROOT, now=None, fetch=False):
         if found['as_of'] >= (history['current'].get('claude') or {}).get('as_of', 0): history['current']['claude'] = found
     sessions = home / '.codex/sessions'
     latest = None
-    seen = {}
+    seen, stamps = {}, {}
     for path in sessions.glob('*/*/*/rollout-*.jsonl') if sessions.exists() else []:
         try: stat = path.stat()
         except OSError: continue
         if stat.st_mtime < now - KEEP: continue
         name, offset = str(path), offsets.get(str(path), 0)
-        seen[name] = offset
-        if stat.st_size <= offset: continue
+        previous = history['stamps'].get(name)
+        stamp = [stat.st_ino, stat.st_size, stat.st_mtime_ns]
+        if not previous or previous[0] != stamp[0] or stamp[1] < previous[1] or (
+                stamp[1] == previous[1] and stamp[2] != previous[2]): offset = 0
+        stamps[name], seen[name] = stamp, offset
+        if stat.st_size == offset: continue
         # One line at a time: a rollout can be larger than the service's memory.
         readings, end = [], offset
         try:
@@ -181,7 +185,7 @@ def refresh(home=None, root=ROOT, now=None, fetch=False):
         for at, limits in readings:
             for limit in limits: record(series, f'codex:{limit["key"]}', at, limit)
             if not latest or at > latest[0]: latest = (at, limits)
-    history['offsets'] = seen
+    history['offsets'], history['stamps'] = seen, stamps
     if latest and latest[0] >= (history['current'].get('codex') or {}).get('as_of', 0):
         history['current']['codex'] = {'as_of': latest[0], 'limits': latest[1]}
     for key, rows in list(series.items()):
@@ -262,9 +266,10 @@ def summary(history, now=None):
                 for other in scoped:
                     model = other['name'].split(' · ', 1)[-1]
                     used = days(history['series'].get(f'{provider}:{other["key"]}', []), other, as_of, share=True)
-                    parts.append((model, {entry['day']: entry['used'] for entry in used}))
+                    parts.append((model, {datetime.fromtimestamp(entry['start']).date(): entry['used'] for entry in used}))
                 for entry in total:
-                    split = [[model, min(entry['used'], by_day.get(entry['day'], 0.0))] for model, by_day in parts]
+                    date = datetime.fromtimestamp(entry['start']).date()
+                    split = [[model, min(entry['used'], by_day.get(date, 0.0))] for model, by_day in parts]
                     rest = max(0.0, entry['used'] - sum(value for _, value in split))
                     entry['parts'] = split + [['Other' if parts else 'All', rest]]
                 item['days'] = total

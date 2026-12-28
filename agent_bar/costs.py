@@ -9,7 +9,9 @@ way, so for them the figures say what the same use would cost through the API.""
 import hashlib
 import json
 import re
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -74,8 +76,8 @@ def codex_cost(rates, usage):
 def load(root=ROOT):
     try: data = json.loads((Path(root) / STATE).read_text())
     except (OSError, ValueError): data = {}
-    return {'files': data.get('files') or {}, 'days': data.get('days') or {}, 'chats': data.get('chats') or {},
-            'unpriced': data.get('unpriced') or {}, 'checked': data.get('checked'), 'prices': data.get('prices')}
+    return {'days': data.get('days') or {}, 'chats': data.get('chats') or {},
+            'unpriced': data.get('unpriced') or {}, 'checked': data.get('checked')}
 
 
 class Tally:
@@ -103,13 +105,7 @@ class Tally:
 
 
 def read_new(path, state):
-    """Each complete line appended since the saved offset, advancing it as the line is taken; resets the file's state
-    when it was replaced or truncated. One line at a time, since a transcript can be larger than the service's memory."""
-    stat = path.stat()
-    if state.get('inode') != stat.st_ino or stat.st_size < state.get('offset', 0):
-        state.clear()
-        state.update(inode=stat.st_ino, offset=0)
-    if stat.st_size == state['offset']: return
+    """Read complete lines after the last saved offset, one at a time."""
     with path.open('rb') as stream:
         stream.seek(state['offset'])
         for line in stream:
@@ -118,30 +114,29 @@ def read_new(path, state):
             yield line
 
 
-def claude_lines(lines, tally, prices, seen):
+def claude_lines(lines, prices):
     for line in lines:
         if b'"usage"' not in line or b'"assistant"' not in line: continue
         try: entry = json.loads(line)
         except ValueError: continue
-        message = entry.get('message') or {}
-        usage = message.get('usage') if isinstance(message, dict) else None
-        model = message.get('model') if usage else None
-        if not usage or not model or model.startswith('<'): continue
-        # A reply with several content blocks is written once per block, each with the same usage.
-        mark = f'{message.get("id")}:{entry.get("requestId")}'
+        message = entry.get('message') if isinstance(entry, dict) else None
+        if not isinstance(message, dict): continue
+        usage, model = message.get('usage'), message.get('model')
+        if not isinstance(usage, dict) or not usage or not isinstance(model, str) or not model or model.startswith('<'): continue
+        # A reply with several content blocks or a fork can repeat the exact same usage.
+        mark = f'claude:{message.get("id")}:{entry.get("requestId")}' if message.get('id') or entry.get('requestId') else None
         at = epoch(entry.get('timestamp')) or 0
-        if mark in seen: continue
-        seen[mark] = at
         rates = model_rates(prices, model)
         if rates:
             dollars, tokens = claude_cost(rates, usage, prices.get('web_search', 0))
-            tally.add('claude', entry.get('sessionId'), model, at, dollars, tokens)
         else:
-            tally.unpriced('claude', model, sum(usage.get(k) or 0 for k in
-                           ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']))
+            dollars = None
+            tokens = sum(usage.get(k) or 0 for k in
+                         ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'])
+        yield mark, 'claude', entry.get('sessionId'), model, at, dollars, tokens
 
 
-def codex_lines(lines, state, thread, tally, prices):
+def codex_lines(lines, state, thread, prices):
     for line in lines:
         if b'"turn_context"' in line[:120]:
             try: state['model'] = json.loads(line)['payload'].get('model')
@@ -150,64 +145,81 @@ def codex_lines(lines, state, thread, tally, prices):
         if b'"token_count"' not in line: continue
         try: entry = json.loads(line)
         except ValueError: continue
-        info = (entry.get('payload') or {}).get('info')
+        payload = entry.get('payload') if isinstance(entry, dict) else None
+        info = payload.get('info') if isinstance(payload, dict) else None
         if not isinstance(info, dict): continue
         total = (info.get('total_token_usage') or {}).get('total_tokens')
         last = info.get('last_token_usage') or {}
-        # Codex repeats a reading when only its rate limits change: count a response once, when the total moves.
+        # A repeated cumulative reading is one response, even across continuation files.
         if total is None or total == state.get('total'): continue
         state['total'] = total
         model = state.get('model') or 'unknown'
         rates = model_rates(prices, model)
-        if rates:
-            dollars, tokens = codex_cost(rates, last)
-            tally.add('codex', thread, model, epoch(entry.get('timestamp')) or 0, dollars, tokens)
-        else:
-            tally.unpriced('codex', model, last.get('total_tokens') or 0)
+        if rates: dollars, tokens = codex_cost(rates, last)
+        else: dollars, tokens = None, last.get('total_tokens') or 0
+        yield f'codex:{thread}:{total}', 'codex', thread, model, epoch(entry.get('timestamp')) or 0, dollars, tokens
 
 
 class Costs:
-    """Kept by the service between passes, for the Claude replies already counted."""
+    """Keep each source's usage and offset together. Only derived totals go to the CLI and panel."""
 
     def __init__(self):
-        self.seen = {}
+        self.current = None
 
     def refresh(self, home=None, root=ROOT, now=None, override=None):
         home, root, now = Path(home or Path.home()), Path(root), now or time.time()
         prices = load_prices(override)
         fingerprint = hashlib.sha256(json.dumps(prices, sort_keys=True).encode()).hexdigest()[:16]
-        data = load(root)
-        if data['prices'] != fingerprint:
-            # Changed prices apply to everything still on record: count again from the start.
-            data = {'files': {}, 'days': {}, 'chats': {}, 'unpriced': {}, 'checked': prices['checked']}
-            self.seen = {}
-        files, tally, kept = data['files'], Tally(data, now), {}
-        projects = home / '.claude/projects'
-        for path in projects.glob('**/*.jsonl') if projects.exists() else []:
-            name = str(path)
-            try:
-                if path.stat().st_mtime < now - KEEP and name not in files: continue
-                # Kept even if reading stops partway: its offset covers exactly what was counted.
-                state = kept[name] = files.get(name, {})
-                claude_lines(read_new(path, state), tally, prices, self.seen)
-            except OSError: continue
-        sessions = home / '.codex/sessions'
-        for path in sessions.glob('*/*/*/rollout-*.jsonl') if sessions.exists() else []:
-            name, match = str(path), CODEX_ROLLOUT.fullmatch(path.name)
-            if not match: continue
-            try:
-                if path.stat().st_mtime < now - KEEP and name not in files: continue
-                # Kept even if reading stops partway: its offset covers exactly what was counted.
-                state = kept[name] = files.get(name, {})
-                codex_lines(read_new(path, state), state, match[1], tally, prices)
-            except OSError: continue
-        data['files'] = {name: state for name, state in kept.items()}
-        cutoff = datetime.fromtimestamp(now - KEEP).strftime('%Y-%m-%d')
-        data['days'] = {day: value for day, value in data['days'].items() if day >= cutoff}
-        data['chats'] = {key: value for key, value in data['chats'].items() if value['last'] >= now - KEEP}
-        self.seen = {mark: at for mark, at in self.seen.items() if at >= now - KEEP}
-        data['checked'], data['prices'] = prices['checked'], fingerprint
+        cutoff = datetime.fromtimestamp(now - KEEP).date()
+        database = root / 'cost-events.sqlite'
+        cache = database, cutoff, fingerprint
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, state TEXT)')
+            db.execute('''CREATE TABLE IF NOT EXISTS events (
+                file INTEGER, mark TEXT, provider TEXT, chat TEXT, model TEXT, at REAL, dollars REAL,
+                tokens INTEGER, UNIQUE(file, mark))''')
+            db.execute('CREATE INDEX IF NOT EXISTS identity ON events(mark)')
+            files = {path: (number, json.loads(state)) for number, path, state in db.execute('SELECT id,path,state FROM files')}
+            sources: list[tuple[Path, str | None]] = [(p, None) for p in (home / '.claude/projects').glob('**/*.jsonl')]
+            sources.extend((p, match[1]) for p in (home / '.codex/sessions').glob('*/*/*/rollout-*.jsonl')
+                           if (match := CODEX_ROLLOUT.fullmatch(p.name)))
+            for path, thread in sorted(sources):
+                try: stat = path.stat()
+                except FileNotFoundError: continue
+                if stat.st_mtime < now - KEEP: continue
+                number, state = files.pop(str(path), (None, {}))
+                if number is None:
+                    number = db.execute('INSERT INTO files(path) VALUES (?)', (str(path),)).lastrowid
+                if (state.get('prices') != fingerprint or state.get('inode') != stat.st_ino
+                        or stat.st_size < state['size'] or
+                        (stat.st_size == state['size'] and stat.st_mtime_ns != state['mtime'])):
+                    db.execute('DELETE FROM events WHERE file=?', (number,))
+                    state = dict(prices=fingerprint, inode=stat.st_ino, offset=0)
+                elif stat.st_size == state['size']: continue
+                state.update(size=stat.st_size, mtime=stat.st_mtime_ns)
+                lines = read_new(path, state)
+                records = codex_lines(lines, state, thread, prices) if thread else claude_lines(lines, prices)
+                db.executemany('INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?)',
+                               ((number, *record) for record in records))
+                db.execute('UPDATE files SET state=? WHERE id=?', (json.dumps(state), number))
+            for number, _ in files.values():
+                db.execute('DELETE FROM events WHERE file=?', (number,))
+                db.execute('DELETE FROM files WHERE id=?', (number,))
+
+            if not db.total_changes and self.current == cache and (root / STATE).exists():
+                return summary(load(root), now)
+            self.current = None
+            data = {'days': {}, 'chats': {}, 'unpriced': {}, 'checked': prices['checked']}
+            tally = Tally(data, now)
+            # If a file disappears, another copy of the same reply still contributes exactly once.
+            for provider, chat, model, at, dollars, tokens in db.execute(
+                    'SELECT provider,chat,model,at,dollars,tokens FROM events'
+                    ' WHERE mark IS NULL OR rowid IN (SELECT min(rowid) FROM events WHERE mark IS NOT NULL GROUP BY mark)'):
+                if dollars is None: tally.unpriced(provider, model, tokens)
+                else: tally.add(provider, chat, model, at, dollars, tokens)
+            data['chats'] = {key: value for key, value in data['chats'].items() if value['last'] >= now - KEEP}
         atomic_json(root / STATE, data)
+        self.current = cache
         return summary(data, now)
 
 

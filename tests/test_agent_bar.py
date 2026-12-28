@@ -1275,6 +1275,29 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(history['current']['codex']['limits'][0]['percent'], 15)
             self.assertEqual(usage.report(state, now=now)['usage']['codex']['limits'][0]['left'], 85)
 
+    def test_quota_replacement_and_same_weekday_at_both_ends_of_a_reset_window(self):
+        from agent_bar import usage
+        start = datetime.datetime(2026, 9, 1, 12).timestamp()
+        end = start + usage.WEEK
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rollout = root / '.codex/sessions/2026/09/01/rollout-test.jsonl'
+            rollout.parent.mkdir(parents=True)
+            for i, percent in enumerate([20, 99, 10]):
+                path = rollout.with_suffix('.new') if i == 1 else rollout
+                window = dict(window_minutes=300, used_percent=percent, resets_at=end)
+                path.write_text(json.dumps(dict(timestamp=start+i, payload=dict(rate_limits=dict(primary=window)))) + '\n')
+                if i == 1: path.replace(rollout)
+                if i == 2: os.utime(rollout, (start + 60, start + 60))
+                self.assertEqual(usage.refresh(root, root, start+i)['codex']['limits'][0]['percent'], percent)
+        week = dict(key='weekly', window=usage.WEEK, resets_at=end, percent=25)
+        scoped = dict(week, key='weekly:F', name='Weekly · F', share=dict(used=10))
+        history = dict(current={'claude': dict(as_of=end-3600, limits=[week, scoped])},
+                       series={'claude:weekly': [[start+3600,20,end,None], [end-3600,25,end,None]],
+                               'claude:weekly:F': [[start+3600,20,end,9], [end-3600,25,end,10]]})
+        days = usage.summary(history, end-3600)['claude']['limits'][0]['days']
+        self.assertEqual([day['parts'][0][1] for day in days if day['used']], [9, 1])
+
     def test_limit_summary_projects_the_last_days_pace_and_splits_days_by_scoped_model(self):
         from agent_bar import usage
         resets = usage.epoch('2026-11-15T03:00:00Z')
