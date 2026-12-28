@@ -248,7 +248,13 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                     else { replyHandler(json,nil) }
                 } else if args == ["read","settings"] { replyHandler(bar.panelSettings(),nil) }
                 else if args == ["read","cluster"], bar.clusterEnabled {
-                    replyHandler(try JSONSerialization.jsonObject(with: Data(contentsOf: bar.clusterSource)),nil)
+                    guard let data = bar.clusterData else {
+                        replyHandler(nil, bar.clusterError ?? "Waiting for cluster status")
+                        return
+                    }
+                    var reading = try JSONSerialization.jsonObject(with: data) as? [String:Any]
+                    reading?["readError"] = bar.clusterError
+                    replyHandler(reading,nil)
                 } else { replyHandler(nil,"Data source unavailable") }
             case "barBackground", "previewBarBackground":
                 guard args.count == 6, let background = BarBackground(["mode":args[1],"start":args[2],"end":args[3],
@@ -288,7 +294,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 bar.refresh()
                 replyHandler(true,nil)
             case "setting":
-                guard args.count == 3, ["git","pullRequests","messages","claudeUsage","costs","resumeCodex","resumeClaude"].contains(args[1]), ["true","false"].contains(args[2]) else { replyHandler(nil,"Unknown setting"); return }
+                guard args.count == 3, ["git","pullRequests","messages","wake","claudeUsage","costs","resumeCodex","resumeClaude"].contains(args[1]), ["true","false"].contains(args[2]) else { replyHandler(nil,"Unknown setting"); return }
                 try bar.saveCollectorSettings([args[1]:args[2]=="true"]); replyHandler(true,nil)
             case "copy":
                 guard args.count == 2 else { replyHandler(nil,"Nothing to copy");return }
@@ -308,8 +314,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                     replyHandler(nil,"Connect the ROTA extension in Settings first"); return
                 }
                 let fm = FileManager.default
-                let paths = [fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/rota").path, "/opt/homebrew/bin/rota", "/usr/local/bin/rota"] +
-                    (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/rota" }
+                let paths = (commandEnvironment["PATH"] ?? "").split(separator: ":").map { String($0) + "/rota" }
                 guard let path = paths.first(where: { fm.isExecutableFile(atPath: $0) }) else {
                     replyHandler(nil,"Queue and host adjustments need the ROTA command on this Mac."); return
                 }
@@ -359,9 +364,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                 let process = Process(), output = Pipe(), stdin = Pipe()
                 process.executableURL = executable
                 process.arguments = arguments
-                var env = ProcessInfo.processInfo.environment
-                env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/Applications/Visual Studio Code.app/Contents/Resources/app/bin:/opt/homebrew/bin:/usr/local/bin"
-                process.environment = env
+                process.environment = commandEnvironment
                 process.standardOutput = output
                 if input != nil { process.standardInput = stdin }
                 try process.run()

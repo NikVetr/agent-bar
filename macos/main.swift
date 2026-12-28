@@ -13,6 +13,7 @@ if CommandLine.arguments.count == 2 {
     // A native bundle executable gives Accessibility a single identifiable application.
     let status = Process()
     status.executableURL = python
+    status.environment = commandEnvironment
     status.arguments = ["-m", "agent_bar", "status"]
     status.standardOutput = FileHandle.nullDevice
     do {
@@ -21,6 +22,7 @@ if CommandLine.arguments.count == 2 {
         if status.terminationStatus != 0 {
             let server = Process()
             server.executableURL = python
+            server.environment = commandEnvironment
             server.arguments = ["-u", "-m", "agent_bar", "serve"]
             let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/AgentBar")
             try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)

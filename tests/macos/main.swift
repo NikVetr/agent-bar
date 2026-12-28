@@ -400,6 +400,37 @@ precondition(sidebarBackground.style.startOpacity == 100 && sidebarBackground.st
 precondition(BarBackground(["mode":"solid", "start":"oops", "end":"#ffffff"]) == nil)
 print("Native WebKit dashboard, optional tabs, placement selector, and all five layouts passed")
 
+let resumeSwitch = "document.querySelector('[aria-label=\"Resume Claude after reset\"]')"
+waitFor("String(\(resumeSwitch)?.disabled)", "true")
+_ = evaluate("document.querySelector('[aria-label=\"Wake idle chats\"]').click()")
+waitFor("String(\(resumeSwitch)?.disabled)", "false")
+precondition((bar.panelSettings()["collector"] as? [String:Any])?["wake"] as? Bool == true)
+precondition(commandEnvironment["PATH"]?.split(separator: ":").contains("/opt/homebrew/bin") == true)
+
+// Keep scheduler commands disconnected while exercising collector changes in WebKit.
+let originalStatus = try Data(contentsOf: file)
+var dashboard = try JSONSerialization.jsonObject(with: originalStatus) as! [String:Any]
+dashboard["scheduler"] = "off"
+let failed: [String:Any] = ["id":1, "body":"Report", "ready":true, "status":"open",
+                            "deliver_to":"codex:a", "delivery_error":"Chat closed", "retry_at":now + 600]
+dashboard["tickets"] = ["open":[failed]]
+for completed in [1, 4, 8] {
+    let queue: [String:Any] = ["id":"q", "label":"Demo", "project":"Shared name", "done":completed, "total":10]
+    dashboard["queues"] = [queue]
+    try JSONSerialization.data(withJSONObject: dashboard).write(to: file, options: .atomic)
+    _ = evaluate(completed == 1 ? "window.showTab('Queues'); 'ok'" : "window.refreshPanel(); 'ok'")
+    waitFor("document.querySelector('[data-queue] .meta')?.textContent.includes('\(completed)/10 jobs') ? 'ok' : ''", "ok")
+    if completed == 1 {
+        _ = evaluate("document.querySelector('[data-project]').open = true; var draft = document.createElement('input'); draft.value = '23'; document.querySelector('[data-queue]').append(draft); draft.focus()")
+    } else {
+        waitFor("document.querySelector('[data-project]').open && draft === document.activeElement && draft.value === '23' ? 'ok' : ''", "ok")
+    }
+}
+_ = evaluate("window.showTab('Tickets'); 'ok'")
+waitFor("document.querySelector('#content article .meta')?.textContent.includes('Delivery failed · To codex:a · Chat closed · Retry') ? 'ok' : ''", "ok")
+try originalStatus.write(to: file, options: .atomic)
+print("Wake opt-in, queue refresh with a focused draft and failed delivery display passed")
+
 // A malformed entry must not hide a healthy chat. A limit counts as its own
 // event; a queues-only button shows the count and can be cleared without focusing.
 var fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String:Any]
@@ -434,6 +465,18 @@ func waitForWindow(_ label: String, _ ready: () -> Bool) {
     }
     fatalError(label)
 }
+
+let sample = try JSONSerialization.data(withJSONObject: ["updated":now, "hosts":[]] as [String:Any])
+try sample.write(to: bar.clusterSource)
+preferences.set(true, forKey: "clusterExtension")
+bar.refresh()
+waitForWindow("Missing background cluster sample") { bar.clusterData == sample }
+try FileManager.default.removeItem(at: bar.clusterSource)
+bar.refresh()
+waitForWindow("Cluster read failure was not reported") { bar.clusterError != nil }
+precondition(bar.clusterData == sample)
+try bar.configureExtension("cluster", connect: false)
+precondition(bar.clusterData == nil)
 
 func onScreenWindowIDs() -> [Int] {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []

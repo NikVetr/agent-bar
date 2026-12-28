@@ -2119,9 +2119,12 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(t.deliver_due(self.root, 200), [])
             row = t.listing(self.root, 201)['open'][0]
             self.assertIn('not an open', row['delivery_error'])
+            self.assertEqual(row['retry_at'], 200 + t.RETRY)
             self.assertFalse(t.due(row, 201 + t.RETRY - 10))
             self.assertTrue(t.due(row, 200 + t.RETRY))
             (self.root / 'snapshot.json').write_text(json.dumps(snapshot))
+            self.assertEqual(t.deliver_due(self.root, 200 + t.RETRY), [row['id']])
+            self.assertFalse(t.listing(self.root, 201 + t.RETRY)['open'])
         for repeat, error in [('fortnightly', 'Unreadable repeat'), ('0.5h', 'at most hourly')]:
             with self.assertRaisesRegex(ValueError, error): t.add('x', self.folder, ['date:+1h'], root=self.root, to='claude:a', repeat=repeat)
         with self.assertRaisesRegex(ValueError, 'needs one time'): t.add('x', self.folder, [], root=self.root, to='claude:a', repeat='day')

@@ -41,6 +41,14 @@ Run **Developer: Reload Window** in each existing VS Code window. Codex records 
 .venv/bin/python -c 'from agent_bar import hooks; hooks.install("claude")'
 ```
 
+For Codex to announce unread messages at the start of a prompt, install its hooks as well. In Codex, run `/hooks` and approve Agent Bar’s hooks when prompted.
+
+```sh
+.venv/bin/python -c 'from agent_bar import hooks; hooks.install("codex")'
+```
+
+With **Wake idle chats** off, send a message and check for the unread notice on the recipient’s next prompt. To let messages start a turn, enable **Settings → Agent messages** and **Wake idle chats**. **Resume Claude after reset** also requires both switches.
+
 For a quick check, finish a turn in a background VS Code window and click its project button. The correct chat should come forward and its review should clear. When several windows share a workspace, VS Code may ask you to allow an Agent Bar link.
 
-To uninstall, quit Agent Bar, remove its VS Code extension, and run `.venv/bin/python -c 'from agent_bar import hooks; hooks.remove("claude")'` before removing the app and its Python environment.
+To uninstall, quit Agent Bar, remove its VS Code extension, and run `.venv/bin/python -c 'from agent_bar import hooks; hooks.remove("claude"); hooks.remove("codex")'` before removing the app and its Python environment.

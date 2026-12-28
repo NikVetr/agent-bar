@@ -43,6 +43,16 @@ struct Snapshot: Decodable {
     let queue_updated: Double?
 }
 
+// Finder launches don't inherit additions from an interactive shell.
+let commandEnvironment: [String:String] = {
+    var environment = ProcessInfo.processInfo.environment
+    let local = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+    environment["PATH"] = [environment["PATH"] ?? "/usr/bin:/bin",
+                           "/Applications/Visual Studio Code.app/Contents/Resources/app/bin",
+                           "/opt/homebrew/bin", "/usr/local/bin", local].joined(separator: ":")
+    return environment
+}()
+
 final class MenuBar: NSObject, NSMenuDelegate {
     let main = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -66,8 +76,15 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let settings: UserDefaults
     private var indicators: [BarIndicator] = []
     private var clusterFile: URL
-    private var clusterModified: Date?
-    private var clusterReading: ClusterReading?
+    private struct ClusterSample {
+        let modified: Date?
+        let data: Data
+        let reading: ClusterReading
+    }
+    private var clusterSample: ClusterSample?
+    private var clusterLoading = false
+    var clusterData: Data? { clusterSample?.data }
+    private(set) var clusterError: String?
     private(set) var panel: Panel?
 
     @discardableResult
@@ -267,10 +284,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
             else {
                 _ = try JSONDecoder().decode(ClusterReading.self, from: Data(contentsOf: source))
                 clusterFile = source
-                clusterModified = nil
                 settings.set(source.path, forKey: "clusterPath")
             }
         } else if name == "queues" { try saveCollectorSettings(["scheduler":false]) }
+        if name == "cluster" {
+            clusterSample = nil
+            clusterError = nil
+        }
         settings.set(connect, forKey: name + "Extension")
         modified = nil
         refresh()
@@ -354,12 +374,45 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     func refresh() {
         refreshPlacement()
-        let stamp = clusterEnabled ? (try? clusterFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate : nil
-        let clusterChanged = stamp != clusterModified
-        if clusterChanged {
-            clusterModified = stamp
-            clusterReading = (try? Data(contentsOf: clusterFile)).flatMap { try? JSONDecoder().decode(ClusterReading.self, from: $0) }
+        refreshCluster()
+        refreshStatus()
+    }
+
+    // A mounted folder can block even a metadata lookup. Never queue up
+    // additional reads or replace the last good sample on a transient failure.
+    private func refreshCluster() {
+        guard clusterEnabled, !clusterLoading else { return }
+        clusterLoading = true
+        let source = clusterFile
+        let last = clusterError == nil ? clusterSample?.modified : nil
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result<ClusterSample?, Error> {
+                let attrs = try FileManager.default.attributesOfItem(atPath: source.path)
+                let stamp = attrs[.modificationDate] as? Date
+                if let stamp, stamp == last { return nil }
+                let data = try Data(contentsOf: source)
+                let reading = try JSONDecoder().decode(ClusterReading.self, from: data)
+                return ClusterSample(modified: stamp, data: data, reading: reading)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.clusterLoading = false
+                guard self.clusterEnabled, source == self.clusterFile else { return }
+                switch result {
+                case .success(let sample):
+                    guard let sample else { return }
+                    self.clusterSample = sample
+                    self.clusterError = nil
+                case .failure(let error):
+                    guard self.clusterError != error.localizedDescription else { return }
+                    self.clusterError = error.localizedDescription
+                }
+                self.refreshStatus(clusterChanged: true)
+            }
         }
+    }
+
+    private func refreshStatus(clusterChanged: Bool = false) {
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             let date = attrs[.modificationDate] as? Date
@@ -460,7 +513,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let now = Date().timeIntervalSince1970
         indicators = snapshot?.indicators(now: now) ?? []
         if !queuesEnabled { indicators.removeAll { $0.control.id == "queues" } }
-        if clusterEnabled, let clusterReading { indicators.append(clusterReading.indicator(now: now)) }
+        if clusterEnabled, let sample = clusterSample { indicators.append(sample.reading.indicator(now: now)) }
         updateNativeIndicators()
         if let row = desktopRow {
             let counters = providers.compactMap { provider, name -> DesktopRow.Control? in
@@ -563,6 +616,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         opening = true
         let task = Process(), output = Pipe()
         task.executableURL = python
+        task.environment = commandEnvironment
         let action = markReviewed ? ["ack",selection.chat.key] : ["focus",selection.chat.key,selection.chat.window]
         task.arguments = ["-m","agent_bar"] + action + [String(selection.cutoff)]
         task.standardOutput = output

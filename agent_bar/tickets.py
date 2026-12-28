@@ -358,6 +358,7 @@ def listing(root=ROOT, now=None, queues=None):
         row['after'] = json.loads(row['after'])
         row['prompt'] = prompt(row)
         if row['status'] in ('open', 'started'):
+            if row['tried_at'] is not None: row['retry_at'] = row['tried_at'] + RETRY
             row['waiting'] = pending(row, queues, unclosed, now)
             row['ready'] = row['status'] == 'open' and not row['dispatching'] and not row['waiting']
             result['open'].append(row)

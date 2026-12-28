@@ -1,5 +1,10 @@
 'use strict';
-const $ = (id) => document.getElementById(id);
+/** @param {string} id */
+function $(id) {
+    const element = document.getElementById(id);
+    if (!element) throw Error('Missing dashboard element #' + id);
+    return element;
+}
 const body = $('content'),
     tabs = document.querySelector('nav');
 const search = /** @type {HTMLInputElement} */ ($('search'));
@@ -182,23 +187,16 @@ async function showTab(name) {
 }
 window.showTab = showTab;
 window.refreshPanel = async () => {
-    if (
-        busy ||
-        search.value ||
-        tab === 'Settings' ||
-        tab === 'Info' ||
-        tab === 'History' ||
-        body.querySelector('details[open]') ||
-        body.contains(document.activeElement) ||
-        document.activeElement === scope
-    )
+    if (busy || ['Settings', 'Info', 'History'].includes(tab)) return;
+    if (tab !== 'Queues' &&
+        (search.value || body.querySelector('details[open]') ||
+            body.contains(document.activeElement) || document.activeElement === scope))
         return;
-    const offset = body.scrollTop;
+    if (search.value.trim() !== activeQuery) return;
     cache.delete('checklists');
-    await load();
-    body.scrollTop = offset;
+    await load(true);
 };
-async function load() {
+async function load(automatic = false) {
     const token = ++revision,
         current = tab,
         query = search.value.trim();
@@ -296,13 +294,17 @@ async function load() {
                 ? 'Search titles and messages…'
                 : 'Search ' + current.toLowerCase() + '…';
         await views[current](container, snap);
-        if (token !== revision) return;
-        body.replaceChildren(container);
+        if (token !== revision || (automatic && (busy || query !== search.value.trim()))) return;
+        const offset = body.scrollTop;
+        if (automatic && current === 'Queues' && snap.error) return;
+        if (automatic && current === 'Queues') refreshQueues(container);
+        else body.replaceChildren(container);
         if (!body.children.length) empty(body, query ? 'No matches.' : 'Nothing to show yet.');
+        if (automatic) body.scrollTop = offset;
     } catch (e) {
         if (token === revision) {
             notice(String(e.message || e));
-            body.replaceChildren();
+            if (!automatic) body.replaceChildren();
         }
     }
 }
@@ -678,20 +680,31 @@ function ticketForm(parent, snap, delivery = false) {
 views.Tickets = async (parent, snap) => {
     ticketForm(parent, snap);
     for (const t of [...(snap.tickets?.open || []), ...(snap.tickets?.closed || [])]) {
-        if (!textMatch(t.body, t.project, t.id)) continue;
+        if (!textMatch(t.body, t.project, t.id, t.deliver_title, t.deliver_to, t.delivery_error)) continue;
+        const scheduled = t.status === 'open' && t.deliver_to;
+        let status = t.ready ? 'Ready' : t.status;
+        if (scheduled) {
+            status = t.dispatching ? 'Sending' : t.delivery_error ? 'Delivery failed' : 'Scheduled';
+            status += ' · To ' + (t.deliver_title || t.deliver_to);
+            if (t.delivery_error && !t.dispatching) {
+                status += ' · ' + t.delivery_error;
+                if (t.retry_at) status += ' · Retry ' + fmtDate(t.retry_at);
+            }
+        }
         const a = row(
             parent,
             '#' + t.id + ' · ' + t.body,
             [
                 t.project,
-                t.ready ? 'Ready' : t.status,
+                status,
                 ...(t.waiting || []).map((w) => (typeof w === 'string' ? w : w.label)),
             ]
                 .filter(Boolean)
                 .join(' · '),
         );
         copy(a, t.prompt || t.body);
-        if (t.status === 'open') {
+        if (t.dispatching) continue;
+        if (t.status === 'open' && !scheduled) {
             action(a, 'Start in Claude', 'ticket', 'start', t.id);
             action(a, 'Mark started', 'ticket', 'take', t.id);
         }
@@ -748,7 +761,7 @@ views.Quota = async (parent, snap) => {
             if (l.at_reset != null || l.days?.length)
                 facts(group(a.parentElement, 'Forecast and daily usage'), {
                     projected_at_reset: l.at_reset,
-                    estimated_exhaustion: fmtDate(l.runs_out_at),
+                    estimated_exhaustion: l.runs_out_at < l.resets_at ? fmtDate(l.runs_out_at) : '',
                     days: l.days,
                 });
         }
@@ -787,6 +800,67 @@ views.Info = async (parent) => {
     facts(group(parent, 'Agent Bar health'), result.health);
     facts(group(parent, 'Instruction files'), result.instructions);
 };
+// Keep the live editor, selection and scroll position in the document. Never
+// transfer a draft or a pending confirmation to a different queue run.
+/** @param {DocumentFragment} next */
+function refreshQueues(next) {
+    const projects = new Map(Array.from(body.querySelectorAll('details[data-project]'),
+        (el) => [el.getAttribute('data-project'), el]));
+    body.querySelectorAll(':scope > .empty').forEach((el) => el.remove());
+    const pool = body.querySelector(':scope > details:not([data-project])');
+    if (!pool) return body.replaceChildren(next);
+    const warning = next.querySelector('.empty');
+    if (warning) body.prepend(warning);
+    for (const fresh of next.querySelectorAll('details[data-project]')) {
+        const key = fresh.getAttribute('data-project');
+        const project = projects.get(key);
+        if (!project) {
+            pool.before(fresh);
+            continue;
+        }
+        projects.delete(key);
+        const summary = project.querySelector('summary');
+        const updatedSummary = fresh.querySelector('summary');
+        if (!summary || !updatedSummary) throw Error('Missing queue project summary');
+        summary.textContent = updatedSummary.textContent;
+        const mark = fresh.querySelector(':scope > button');
+        const previousMark = project.querySelector(':scope > button');
+        if (!mark) previousMark?.remove();
+        else if (!previousMark) summary.after(mark);
+        const rows = new Map(Array.from(project.querySelectorAll('[data-queue]'),
+            (el) => [el.getAttribute('data-queue'), el]));
+        for (const update of fresh.querySelectorAll('[data-queue]')) {
+            const id = update.getAttribute('data-queue');
+            const row = rows.get(id);
+            if (!row) {
+                project.append(update);
+                continue;
+            }
+            rows.delete(id);
+            for (const field of ['.title', '.meta']) {
+                const label = row.querySelector(field);
+                const value = update.querySelector(field);
+                if (label && value) label.textContent = value.textContent;
+            }
+            row.querySelector(':scope > label')?.remove();
+            const progress = update.querySelector(':scope > label');
+            const actions = row.querySelector('.actions');
+            const commands = update.querySelector('.actions');
+            if (!actions || !commands) throw Error('Missing queue controls');
+            if (progress) actions.after(progress);
+            if (!actions.querySelector('.queue-confirm') && !actions.contains(document.activeElement))
+                actions.replaceWith(commands);
+            const facts = row.querySelector('details');
+            const latest = update.querySelector('details');
+            if (facts && latest) {
+                latest.open = facts.open;
+                facts.replaceWith(latest);
+            }
+        }
+        for (const row of rows.values()) row.remove();
+    }
+    for (const project of projects.values()) project.remove();
+}
 views.Queues = async (parent, snap) => {
     const fresh = snap.scheduler === 'on' && Date.now() / 1000 - snap.queue_updated <= 120;
     const description = fresh && snap.queues?.length ? await describeQueues() : null;
@@ -820,6 +894,7 @@ views.Queues = async (parent, snap) => {
                 count.total +
                 ' finished',
         );
+        project.dataset.project = name;
         if (activeQuery) project.open = true;
         if (count.done) action(project, 'Mark seen', 'clear-queues', name);
         for (const q of visible) {
@@ -838,6 +913,7 @@ views.Queues = async (parent, snap) => {
                     .filter(Boolean)
                     .join(' · '),
             );
+            a.parentElement.dataset.queue = JSON.stringify([q.id, q.started]);
             meter(a.parentElement, 'Finished', q.done, q.total);
             queueButtons(a, q, description, active.get(q.id));
             a.append(button('Adjust', () => schedulerControls(a.parentElement, 'queues', 'queue', q.id)));
@@ -874,6 +950,7 @@ views.Queues = async (parent, snap) => {
 };
 views.Cluster = async (parent) => {
     const cluster = await rpc('read', 'cluster');
+    if (cluster.readError) empty(parent, 'Could not refresh cluster status · ' + cluster.readError);
     empty(
         parent,
         (Date.now() / 1000 - cluster.updated > 60 ? 'Last reading is stale · ' : 'Updated ') +
@@ -906,7 +983,8 @@ views.Cluster = async (parent) => {
                 for (const p of d.projects || []) {
                     const el = section(g, p.project + ' · ' + p.jobs + ' jobs');
                     meter(el, 'CPU slots', p.cpu_slots, d.cpu_slots);
-                    meter(el, 'Reserved memory', p.memory_mib * 1048576, d.memory_bytes);
+                    if (p.memory_mib == null) empty(el, 'Sampled memory unavailable');
+                    else meter(el, 'Sampled memory', p.memory_mib * 1048576, d.memory_bytes);
                 }
                 facts(g, { queues: d.queues, state: d.state, events: d.events, error: d.allocations_error });
             }),
@@ -1070,16 +1148,18 @@ views.Settings = async (parent) => {
         }
     }
     const integrations = section(parent, 'Collector settings');
+    const collector = settings.collector;
     for (const [key, title, defaultOn] of [
         ['git', 'Git status', true],
         ['pullRequests', 'Pull requests', false],
         ['messages', 'Agent messages', true],
+        ['wake', 'Wake idle chats', false],
         ['claudeUsage', 'Fetch Claude limits', false],
         ['costs', 'Estimate API costs', true],
         ['resumeCodex', 'Resume Codex after reset', false],
         ['resumeClaude', 'Resume Claude after reset', false],
     ]) {
-        const on = settings.collector[String(key)] ?? defaultOn;
+        const on = collector[String(key)] ?? defaultOn;
         const toggle = button('', async () => {
             await rpc('setting', key, !on);
             await load();
@@ -1087,7 +1167,9 @@ views.Settings = async (parent) => {
         toggle.setAttribute('role', 'switch');
         toggle.setAttribute('aria-label', String(title));
         toggle.setAttribute('aria-checked', String(on));
-        row(integrations, title).append(toggle);
+        const needsWake = key === 'resumeClaude' && (collector.messages === false || collector.wake !== true);
+        toggle.disabled = needsWake && !on;
+        row(integrations, title, needsWake ? 'Requires Agent messages and Wake idle chats.' : '').append(toggle);
     }
     parent.append(button('Quit Agent Bar', () => rpc('quit')));
 };
@@ -1105,4 +1187,4 @@ search.oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(load, 220);
 };
-scope.onchange = load;
+scope.onchange = () => load();
