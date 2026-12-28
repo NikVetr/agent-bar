@@ -1,5 +1,6 @@
 """A saved conversation as Markdown or HTML: the messages between you and the agent, in order, as History indexes
 them (no tool calls, tool results, reasoning or client-supplied context)."""
+import contextlib
 import html
 import json
 import re
@@ -27,7 +28,7 @@ def transcripts(key, home):
         found = [path for folder in ['sessions', 'archived_sessions']
                  for path in (home / '.codex' / folder).glob(f'**/rollout-*-{ident}*.jsonl')]
         if not found and (database := home / '.codex/state_5.sqlite').exists():
-            with sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=2) as connection:
+            with contextlib.closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=2)) as connection:
                 row = connection.execute('SELECT rollout_path FROM threads WHERE id = ?', (ident,)).fetchone()
             found = [Path(row[0])] if row and Path(row[0]).exists() else []
         return sorted(found, key=lambda path: path.name)

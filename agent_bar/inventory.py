@@ -108,7 +108,7 @@ def build(home=None, previous=None, index=None):
                            'active': round(state['active']), 'prompts': state['prompts']})
     database = home / '.codex/state_5.sqlite'
     if database.exists():
-        with sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=2) as connection:
+        with closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=2)) as connection:
             # Subagent threads record their parent in `source`; user threads have a plain one.
             threads = connection.execute(
                 "SELECT id, coalesce(nullif(name, ''), title), cwd, created_at, updated_at, rollout_path "

@@ -305,7 +305,8 @@ class Tracker:
             shown = 'unknown' if row.get('source_stale') else state['state']
             background = self.providers.backgrounds.get(row['id']) if row['provider'] == 'claude' else None
             pending = bool(background and background.waiting(now))
-            if shown == 'working' and background and background.ended_at >= state['state_at']:
+            ended = bool(background and background.ended_at >= state['state_at'])
+            if shown == 'working' and ended:
                 # The transcript shows the turn ended though its Stop event was missed.
                 shown = 'waiting' if pending else 'finished'
             elif shown == 'working' and self.quiet and now - state['state_at'] > self.quiet: shown = 'waiting'
@@ -319,7 +320,7 @@ class Tracker:
                 del pending['Approval needed']
                 if shown == 'approval needed': shown = 'working'
             rows.append({**{k: v for k, v in row.items() if k != 'path'},
-                         'state': shown,
+                         'state': shown, 'in_turn': state['state'] in messages.BUSY and not (state['state'] == 'working' and ended),
                          'state_at': state['state_at'], 'turn': state['turn'],
                          'completed_at': state.get('completed_at',
                                                    state['state_at'] if state['state'] == 'finished' else 0),

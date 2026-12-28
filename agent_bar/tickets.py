@@ -9,6 +9,7 @@ A ticket can also be sent: once ready, the service delivers its text as a messag
 author (the user's own tickets arrive as the user's requests), and closes it, or, if it repeats, moves its time on
 to the next occurrence and stays open."""
 import calendar
+from contextlib import closing
 import json
 import os
 import re
@@ -148,7 +149,7 @@ def parse_after(text, folder, root=ROOT, now=None):
         return {'kind': 'date', 'at': at, 'label': time.strftime('%a %b %-d, %H:%M', time.localtime(at))}
     if kind == 'ticket':
         if not rest.isdigit(): raise ValueError('ticket: takes a ticket number')
-        with connect(root) as connection:
+        with closing(connect(root)) as connection, connection:
             if not connection.execute('SELECT 1 FROM tickets WHERE id=?', (int(rest),)).fetchone():
                 raise ValueError(f'No ticket #{rest}')
         return {'kind': 'ticket', 'id': int(rest), 'label': f'#{rest} closes'}
@@ -181,7 +182,7 @@ def add(body, folder=None, after=(), who=None, root=ROOT, now=None, to=None, rep
                 # Occurrences count from here, so a monthly send on the 31st comes back to the 31st.
                 wait['anchor'] = wait['at']
                 wait['label'] += f', then {repeat_label(repeat)}'
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
         connection.execute("DELETE FROM tickets WHERE status IN ('done', 'dropped') AND status_at<?", (now - KEEP,))
         cursor = connection.execute(
             'INSERT INTO tickets (at, author, author_title, project, folder, body, after, status_at, deliver_to, deliver_title, repeat)'
@@ -207,10 +208,10 @@ def deliver_due(root=ROOT, now=None):
         try:
             messages.send(ticket['author'], ticket['deliver_to'], ticket['body'], root, now, scheduled=ticket['id'])
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
-            with connect(root) as connection:
+            with closing(connect(root)) as connection, connection:
                 connection.execute('UPDATE tickets SET delivery_error=?, tried_at=? WHERE id=?', (str(error), now, ticket['id']))
             continue
-        with connect(root) as connection:
+        with closing(connect(root)) as connection, connection:
             if ticket['repeat']:
                 waits = ticket['after']
                 for wait in waits:
@@ -231,7 +232,7 @@ def change(number, status, note=None, who=None, root=ROOT, now=None):
     """Take (started), close (done or dropped) or reopen a ticket."""
     if status not in STATUSES: raise ValueError(f'Unknown status {status!r}')
     now, who = now or time.time(), author(who)
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
         row = connection.execute('SELECT status FROM tickets WHERE id=?', (number,)).fetchone()
         if not row: raise ValueError(f'No ticket #{number}')
         if status == 'started':
@@ -266,7 +267,7 @@ def prompt(ticket):
 def start(number, root=ROOT):
     """Open a new Claude Code chat in the ticket's folder, in VS Code, with its prompt in the input box for the user to
     send; the chat takes the ticket itself, as the prompt asks."""
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
         row = connection.execute('SELECT * FROM tickets WHERE id=?', (number,)).fetchone()
     if not row: raise ValueError(f'No ticket #{number}')
     if row['status'] != 'open': raise ValueError(f'Ticket #{number} is {row["status"]}')
@@ -280,7 +281,7 @@ def listing(root=ROOT, now=None, queues=None):
     if not (Path(root) / 'tickets.sqlite').exists(): return {'ok': True, 'open': [], 'closed': []}
     now = now or time.time()
     if queues is None: queues = read_json(Path(root) / 'ledger.json', {'queues': {}})['queues']
-    with connect(root) as connection:
+    with closing(connect(root)) as connection, connection:
         rows = [dict(row) for row in connection.execute(
             "SELECT * FROM tickets WHERE status IN ('open', 'started') OR status_at>? ORDER BY id", (now - KEEP,))]
     unclosed = {row['id'] for row in rows if row['status'] in ('open', 'started')}

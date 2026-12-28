@@ -169,7 +169,9 @@ recent sender’s count against its own cap. The panel notifies once per new ref
 
 Files under `wake/` keep track of which message a recipient still needs to hear about. They record its latest
 unread ID, its latest unread urgent ID (`<key>.urgent`), the last ID that prompted a wake or notification, and the
-PID of its live waiter. The user controls whether a busy Claude chat can receive a message mid-turn.
+PID of its live waiter. After each send or read, the writer refreshes both unread markers from the inbox under
+a SQLite write lock. The snapshot reports an active turn separately from the display state. A quiet turn still
+follows the user's mid-turn delivery setting while the panel shows it as waiting.
 
 With waking enabled, `codex_wake.py` uses the local app-server queue API for recipients open in VS Code. It queues
 one inbox notification and moves that ID ahead of any drafts, preserving their order.

@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -44,7 +45,7 @@ class ExportTests(unittest.TestCase):
     def test_a_transcript_opens_at_the_matching_occurrence(self):
         from unittest.mock import patch
         from agent_bar import history_search
-        with sqlite3.connect(self.home / 'history-search.sqlite') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'history-search.sqlite')) as db, db:
             history_search.initialize(db)
             db.execute(f'PRAGMA user_version={history_search.VERSION}')
             db.execute("INSERT INTO sources(key,folder,title) VALUES ('claude:abc','/work/demo','Demo')")

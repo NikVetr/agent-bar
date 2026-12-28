@@ -586,7 +586,7 @@ class TrackerTests(unittest.TestCase):
                 self.assertTrue(messages.send('claude:a', 'codex:b', 'again', root, now=240)['ok'])
                 # The user's scheduled message is in the project of the chat it goes to.
                 messages.send('user', 'claude:a', 'Check the build', root, now=245, scheduled=7)
-                with messages.connect(root) as connection:
+                with contextlib.closing(messages.connect(root)) as connection, connection:
                     self.assertEqual(tuple(connection.execute("SELECT sender_title, sender_project FROM messages WHERE sender='user'").fetchone()),
                                      ('You (ticket #7)', 'p'))
                 (root / 'settings.json').write_text(json.dumps({'messages': False}))
@@ -594,6 +594,37 @@ class TrackerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'turned off'): messages.send('claude:a', 'codex:b', 'x', root, now=250)
             with unittest.mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': '', 'CODEX_THREAD_ID': 't1'}):
                 self.assertEqual(messages.caller(), 'codex:t1')
+                self.assertEqual(messages.caller('claude:a'), 'codex:t1')
+
+    def test_quiet_turn_does_not_allow_interruptions_and_wake_markers_follow_unread_ids(self):
+        from agent_bar import messages, service
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(messages, 'SETTINGS', Path(folder) / 'settings'):
+            root = Path(folder)
+            tracker = service.Tracker(root)
+            key = 'claude:a'
+            tracker.rows = [dict(key=key, provider='claude', id='a', roots=[], title='A', project='p')]
+            tracker.ledger.event(key, 'message', time.time() - 600)
+            tracker.save_ledger()
+            snapshot = tracker.snapshot()
+            self.assertEqual(snapshot['rows'][0]['state'], 'waiting')
+            (root / 'snapshot.json').write_text(json.dumps(snapshot))
+            self.assertEqual(messages.midturn(key, root), 'none')
+            latest, _, _, urgent = messages.wake_files(key, root)
+            messages.send('codex:b', key, 'first', root)
+            sync = messages.sync_wake
+
+            def before_cleanup(recipient, folder):
+                with unittest.mock.patch.object(messages, 'sync_wake', sync):
+                    messages.send('codex:b', key, 'arrived during read', root, urgent=True)
+                sync(recipient, folder)
+
+            with unittest.mock.patch.object(messages, 'sync_wake', before_cleanup):
+                messages.inbox(key, root)
+            [new] = messages.inbox(key, root, peek=True)['messages']
+            self.assertEqual((messages.number(latest), messages.number(urgent)), (new['id'], new['id']))
+            messages.inbox(key, root)
+            for n in range(10): messages.send('user', key, 'request', root, scheduled=n)
+            self.assertEqual(messages.summary(root)['held'], [])
 
     def test_reset_all_message_limits_keeps_messages_and_temporary_raises(self):
         from agent_bar import messages
@@ -712,7 +743,8 @@ class TrackerTests(unittest.TestCase):
                 self.assertTrue(messages.send('claude:0', 'claude:11', 'one more', root, now=1000 + 22 * 60)['ok'])
                 entry = messages.summary(root, now=1000 + 22 * 60)['senders'][0]
                 self.assertEqual((entry['hourly'], entry['limit'], entry['raised_until']), (11, 30, 1000 + 21 * 60 + 3600))
-                self.assertEqual(messages.hourly_limit(messages.connect(root), 'claude:0', 1000 + 90 * 60), (10, None))
+                with contextlib.closing(messages.connect(root)) as connection:
+                    self.assertEqual(messages.hourly_limit(connection, 'claude:0', 1000 + 90 * 60), (10, None))
 
     def test_waiter_wakes_an_idle_claude_chat_once_per_new_message(self):
         from agent_bar import hook, messages
@@ -1329,13 +1361,13 @@ class TrackerTests(unittest.TestCase):
                     (tracker.root / 'events' / f'{at}.json').write_text(json.dumps(
                         {'provider': 'claude', 'session': 'a', 'kind': kind, 'at': at}))
                     tracker.collect()
-            with messages.connect(tracker.root) as connection:
+            with contextlib.closing(messages.connect(tracker.root)) as connection, connection:
                 connection.execute("INSERT INTO messages (at, sender, recipient, body, read_at) "
                                    "VALUES (100, 'codex:b', 'claude:a', 'hi', 105)")
             turn(110, 120)
             self.assertEqual(tracker.ledger.conversation('claude:a')['state'], 'waiting')
             self.assertFalse(tracker.ledger.unread('claude:a'))
-            with messages.connect(tracker.root) as connection:
+            with contextlib.closing(messages.connect(tracker.root)) as connection, connection:
                 connection.execute("INSERT INTO messages (at, sender, recipient, body, read_at) "
                                    "VALUES (200, 'codex:b', 'claude:a', 'hi', 215)")
             turn(210, 220)
@@ -1443,7 +1475,7 @@ class TrackerTests(unittest.TestCase):
             transcript.write_text(''.join(json.dumps(entry, separators=(',', ':')) + '\n' for entry in [
                 {'type': 'ai-title', 'aiTitle': 'Login bug'}, {'type': 'custom-title', 'customTitle': 'Fix login'}]))
             (home / '.codex').mkdir(exist_ok=True)
-            with sqlite3.connect(home / '.codex/state_5.sqlite') as db:
+            with contextlib.closing(sqlite3.connect(home / '.codex/state_5.sqlite')) as db, db:
                 db.execute('CREATE TABLE threads (id, title, cwd, rollout_path, source)')
                 db.executemany('INSERT INTO threads VALUES (?,?,?,?,?)', [
                     (ids['cli'], 'Plot', '/r/proj', rollout(ids['cli']), 'cli'),
@@ -1516,7 +1548,7 @@ class TrackerTests(unittest.TestCase):
             (proc / 'locks').write_text(f'1: FLOCK  ADVISORY  WRITE 30 fd:01:{inode(ids[0])} 0 EOF\n'
                                         f'2: FLOCK  ADVISORY  WRITE 30 fd:01:{inode(ids[1])} 0 EOF\n'
                                         f'3: -> FLOCK  ADVISORY  WRITE 30 fd:01:{inode(ids[2])} 0 EOF\n')
-            with sqlite3.connect(data / 'conversation_summaries.db') as db:
+            with contextlib.closing(sqlite3.connect(data / 'conversation_summaries.db')) as db, db:
                 db.execute('CREATE TABLE conversation_summaries (conversation_id, title, workspace_uris, status, killed,'
                            ' last_user_input_time, last_modified_time, parent_conversation_id, nesting_depth)')
                 row = lambda cid, status, parent='': (cid, 'Audio Connection Test', '["file:///r/my%20repos"]', status, 0,
@@ -1533,7 +1565,7 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual([(w['kind'], w['label'], w['titles'], w['pids']) for w in windows],
                              [('ide', 'Antigravity IDE', ['my repos - Antigravity IDE'], [30, 20, 10])])
             self.assertEqual([kind for kind, _, _ in providers.events(row)], ['message', 'complete'])
-            with sqlite3.connect(data / 'conversation_summaries.db') as db:
+            with contextlib.closing(sqlite3.connect(data / 'conversation_summaries.db')) as db, db:
                 db.execute("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING'")
             self.assertEqual([kind for kind, _, _ in providers.events(row)], ['message', 'resume'])
 
@@ -1589,7 +1621,7 @@ class TrackerTests(unittest.TestCase):
                 separators=(',', ':')) + '\n'
             rollout.write_text(message('<environment_context>') + message('# AGENTS.md instructions') + message('hello'))
             Path(home, '.codex').mkdir()
-            with sqlite3.connect(Path(home, '.codex/state_5.sqlite')) as db:
+            with contextlib.closing(sqlite3.connect(Path(home, '.codex/state_5.sqlite'))) as db, db:
                 db.execute('CREATE TABLE threads (id, title, name, cwd, created_at, updated_at, rollout_path, archived, source)')
                 db.execute('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)', ('c1', 'Codex chat', None, home, 5, 9, str(rollout), 0, 'vscode'))
                 db.execute('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)', ('c2', 'Subagent', None, home, 5, 9, str(rollout), 0, '{"subagent":{}}'))

@@ -1,3 +1,4 @@
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -68,7 +69,7 @@ class HistorySearchTests(unittest.TestCase):
                 inventory.refresh()
                 self.assertEqual(hits('walnut')[0]['role'], 'user')
                 inventory.refresh()
-                with sqlite3.connect(index) as db: self.assertEqual(db.execute('select count(*) from messages').fetchone()[0], 4)
+                with contextlib.closing(sqlite3.connect(index)) as db, db: self.assertEqual(db.execute('select count(*) from messages').fetchone()[0], 4)
                 path.write_text(msg('user', 'new content'))
                 other.unlink()
                 inventory.refresh()
@@ -86,21 +87,21 @@ class HistorySearchTests(unittest.TestCase):
             rollout.write_text(message('user', 'A question') + message('assistant', 'An apricot answer'))
             database = home/'.codex/state_5.sqlite'
             database.parent.mkdir()
-            with sqlite3.connect(database) as db:
+            with contextlib.closing(sqlite3.connect(database)) as db, db:
                 db.execute('CREATE TABLE threads (id, title, name, cwd, created_at, updated_at, rollout_path, archived, source)')
                 db.execute("INSERT INTO threads VALUES ('a','Fruit',null,?,1,2,?,0,'vscode')", (str(home), str(rollout)))
             output.write_text(json.dumps(inventory.build(home)))
             with patch.object(inventory, 'OUTPUT', output), patch.object(history_search, 'INDEX', index), patch('pathlib.Path.home', return_value=home):
                 inventory.refresh()
                 self.assertEqual(history_search.search('apricot', path=index)['results'][0]['key'], 'codex:a')
-                with sqlite3.connect(database) as db: db.execute('UPDATE threads SET archived=1')
+                with contextlib.closing(sqlite3.connect(database)) as db, db: db.execute('UPDATE threads SET archived=1')
                 inventory.refresh()
                 self.assertEqual(history_search.search('apricot', path=index)['results'], [])
 
     def test_excerpt_keeps_highlighted_fts_words_visible_after_long_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'history.sqlite'
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 history_search.initialize(db)
                 db.execute(f'PRAGMA user_version={history_search.VERSION}')
                 db.execute("INSERT INTO sources(key,folder,title) VALUES ('a','/repo','Title')")
@@ -116,7 +117,7 @@ class HistorySearchTests(unittest.TestCase):
     def test_context_follows_preview_and_pages_through_occurrences_and_messages(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'history.sqlite'
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 history_search.initialize(db)
                 db.execute(f'PRAGMA user_version={history_search.VERSION}')
                 db.execute("INSERT INTO sources(key,folder,title) VALUES ('a','/repo','Title')")
@@ -151,7 +152,7 @@ class HistorySearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'history.sqlite'
             day = history_search.moment('2026-11-20')
-            with sqlite3.connect(path) as db:
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
                 history_search.initialize(db)
                 db.execute(f'PRAGMA user_version={history_search.VERSION}')
                 db.executemany("INSERT INTO sources(key,folder,title) VALUES (?,'/repo','Title')", [('claude:a',), ('codex:b',)])
@@ -180,7 +181,7 @@ class HistorySearchTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'pear tart'}, 'cwd': '/repos/r',
                                         'timestamp': '2026-11-01T12:00:00Z'}, separators=(',', ':')) + '\n')
-            with sqlite3.connect(index) as db:
+            with contextlib.closing(sqlite3.connect(index)) as db, db:
                 db.execute('CREATE VIRTUAL TABLE messages USING fts5(key UNINDEXED, role UNINDEXED, body)')
                 db.execute('PRAGMA user_version=1')
             with patch.object(inventory, 'OUTPUT', output), patch.object(history_search, 'INDEX', index), patch('pathlib.Path.home', return_value=home):

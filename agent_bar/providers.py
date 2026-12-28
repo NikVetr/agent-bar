@@ -194,7 +194,7 @@ def workspace_panels(storage):
     if not storage:
         return []
     database = Path(storage).parent / 'state.vscdb'
-    with sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=0.2) as connection:
+    with contextlib.closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=0.2)) as connection:
         result = connection.execute("SELECT json_extract(value, '$.panelTabSessions') FROM ItemTable WHERE key=?",
                                     ('Anthropic.claude-code',)).fetchone()
         data = json.loads(result[0]) if result and result[0] else []
@@ -306,7 +306,7 @@ class Providers:
         if not ids: return {}
         path = self.home / '.codex/state_5.sqlite'
         names = self.codex_names()
-        with sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=0.2) as connection:
+        with contextlib.closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=0.2)) as connection:
             rows = connection.execute(
                 'SELECT id,title,cwd,rollout_path,source FROM threads WHERE id IN (' +
                 ','.join('?' for _ in ids) + ')', list(ids))
@@ -414,7 +414,7 @@ class Providers:
         return found
 
     def antigravity_summaries(self, path, ids):
-        with sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=0.2) as connection:
+        with contextlib.closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=0.2)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 'SELECT conversation_id, title, workspace_uris, status, killed, last_user_input_time, last_modified_time,'
