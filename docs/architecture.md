@@ -86,7 +86,8 @@ reasons for review are separate fields, as is the state of its project’s queue
 - **Inventory** (`inventory.py`): every saved Claude and Codex chat, rescanned daily at idle priority, reading only
   appended transcript data. The same pass indexes direct message text, author and time in `history-search.sqlite`
   using SQLite FTS5. The search index and inventory track the file identity and byte offset. Replacing or truncating a
-  transcript rebuilds its entries; an index of an older layout (`PRAGMA user_version`) is rebuilt whole on the next
+  transcript rebuilds its entries. The index records the earlier files in a continued Codex thread alongside
+  the active file’s offset. Changing an earlier part rebuilds that thread in transcript order. An index of an older layout (`PRAGMA user_version`) is rebuilt whole on the next
   scan. Filter words in the search box (`repo:`, `provider:` on conversations; `from:`, `after:`, `before:` on
   messages) become search-history options. Chats and History share a query and hit cache. Message searches run through the CLI after a short typing delay
   and return one excerpt per matching conversation. Expanding a hit queries that conversation for a bounded passage around the selected occurrence

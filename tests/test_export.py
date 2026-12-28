@@ -42,6 +42,18 @@ class ExportTests(unittest.TestCase):
         page = Path(export.export('claude:abc', 'html', str(self.home / 'out'), home=self.home, root=self.home)['path']).read_text()
         self.assertIn('Plot the &lt;fits&gt; v1.2', page)
 
+    def test_export_refuses_patterns_and_concurrent_overwrites(self):
+        from unittest.mock import patch
+        for key in ('claude:*', 'claude:../abc', 'codex:', 'codex:??'):
+            with self.assertRaisesRegex(ValueError, 'identifier'): export.read(key, self.home)
+        target = self.home / 'out.md'
+        def concurrent_writer(*args):
+            target.write_text('other export')
+            return 'our export'
+        with patch.object(export, 'markdown', concurrent_writer), self.assertRaisesRegex(ValueError, 'already exists'):
+            export.export('claude:abc', output=target, home=self.home, root=self.home)
+        self.assertEqual(target.read_text(), 'other export')
+
     def test_a_transcript_opens_at_the_matching_occurrence(self):
         from unittest.mock import patch
         from agent_bar import history_search

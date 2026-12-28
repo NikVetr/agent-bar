@@ -14,7 +14,7 @@ from . import checklists, usage
 from .hook import automatic
 
 UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f-]{27}$', re.I)
-CODEX_ROLLOUT = re.compile(r'/rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$', re.I)
+CODEX_ROLLOUT = re.compile(r'(?:^|/)rollout-[0-9T-]+-([0-9a-f]{8}-[0-9a-f-]{27})(?:_[0-9a-f-]{36})?\.jsonl$', re.I)
 CODEX_APP = '/usr/lib/chatgpt/'  # The ChatGPT desktop app's bundled Codex server.
 # Terminal and desktop-app sessions change rarely; scanning processes is the costly part.
 EXTERNAL_EVERY = 10
@@ -31,6 +31,17 @@ ANTIGRAVITY_BUSY = {'CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CA
 # How rows and stand-in windows name where a conversation runs; any other is a terminal.
 SURFACES = {('codex', 'app'): 'Codex app', ('antigravity', 'app'): 'Antigravity app', ('antigravity', 'ide'): 'Antigravity IDE'}
 COPILOT_SESSION = re.compile(rb'(Registering|Unregistering) foreground session: ([0-9a-f-]{36})')
+
+
+def codex_rollouts(home):
+    """Group physical rollout parts by their parent thread, in transcript order."""
+    threads = {}
+    for folder in ('sessions', 'archived_sessions'):
+        for path in (home / '.codex' / folder).rglob('rollout-*.jsonl'):
+            if match := CODEX_ROLLOUT.fullmatch(path.name):
+                threads.setdefault(match[1], []).append(path)
+    for paths in threads.values(): paths.sort(key=lambda path: path.name)
+    return threads
 
 
 def epoch(value):
@@ -91,7 +102,7 @@ class Background:
         for line in self.tail.read():
             if not any(marker in line for marker in self.MARKERS): continue
             try: self.feed(json.loads(line))
-            except ValueError: continue
+            except (ValueError, TypeError, KeyError, AttributeError): continue
 
     def feed(self, entry):
         at = epoch(entry.get('timestamp'))
@@ -590,12 +601,16 @@ class Providers:
             # Written only once the session has its first event.
             if not Path(path).exists(): return []
             return self.copilot_events(row['key'], self.tails.setdefault(row['key'], Tail(path)).read())
-        tail = self.tails.setdefault(row['key'], Tail(path))
+        tail = self.tails.get(row['key'])
+        if not tail or tail.path != Path(path):
+            self.tails[row['key']] = tail = Tail(path)
         result = []
         for line in tail.read():
             try: data = json.loads(line)
             except ValueError: continue
-            payload = data.get('payload', {})
+            if not isinstance(data, dict) or not isinstance(data.get('payload'), dict): continue
+            payload = data['payload']
+            if not isinstance(payload.get('type'), (str, type(None))): continue
             if data.get('type') == 'turn_context' and payload.get('cwd'): self.codex_cwd[row['key']] = payload['cwd']
             if data.get('type') == 'response_item' and payload.get('type') in ['function_call', 'custom_tool_call']:
                 call = payload.get('input') or payload.get('arguments') or ''

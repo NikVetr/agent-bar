@@ -76,6 +76,40 @@ class HistorySearchTests(unittest.TestCase):
                 self.assertEqual(hits('maple'), [])
                 self.assertEqual(len(hits('content')), 1)
 
+    def test_continued_rollouts_have_one_live_thread_and_one_ordered_search_result(self):
+        from agent_bar import export, providers
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            sid = '11111111-2222-3333-4444-555555555555'
+            other = '11111111-0000-3333-4444-555555555555'
+            key = f'codex:{sid}'
+            first = home / '.codex/sessions' / f'rollout-2026-11-01T10-00-00-{sid}.jsonl'
+            first.parent.mkdir(parents=True)
+            second = first.with_name(f'{first.stem}_{other}.jsonl')
+            def part(word, at, event):
+                message = dict(type='response_item', payload=dict(type='message', role='user', content=[dict(type='input_text', text=word)]))
+                return json.dumps(message) + '\n' + json.dumps(dict(type='event_msg', timestamp=at, payload=dict(type=event))) + '\n'
+            first.write_text(part('apricot', 101, 'task_started'))
+            second.write_text(part('blueberry', 102, 'task_complete'))
+            first.with_name(first.name.replace(sid, other)).write_text(part('unrelated', 103, 'task_complete'))
+            reader = providers.Providers(home)
+            self.assertEqual(reader.events(dict(key=key, provider='codex', path=first)), [('start', 101, None)])
+            self.assertEqual(reader.events(dict(key=key, provider='codex', path=second)), [('complete', 102, None)])
+            self.assertEqual([text for _, text, _ in export.read(key, home)[0]], ['apricot', 'blueberry'])
+            with self.assertRaisesRegex(ValueError, 'Ambiguous'): export.read(key[:14], home)
+            with contextlib.closing(sqlite3.connect(home / '.codex/state_5.sqlite')) as db, db:
+                db.execute('CREATE TABLE threads (id, title, name, cwd, created_at, updated_at, rollout_path, archived, source)')
+                db.execute("INSERT INTO threads VALUES (?, 'Fruit', NULL, ?, 1, 2, ?, 0, 'vscode')", (sid, tmp, str(second)))
+            index = home / 'index.sqlite'
+            with patch.object(inventory, 'OUTPUT', home / 'out.json'), patch.object(history_search, 'INDEX', index), patch.object(Path, 'home', return_value=home):
+                for _ in range(2): inventory.refresh()
+                self.assertEqual(history_search.located(key, 'blueberry', 1, None, index)[0], 2)
+                first.write_bytes(b'[]\n\xff\n' + part('peach', 101, 'task_started').encode())
+                self.assertEqual(inventory.refresh()['invalid_lines'], 2)
+                self.assertFalse(history_search.search('apricot', path=index)['results'])
+                self.assertEqual(history_search.search('peach', path=index)['results'][0]['key'], key)
+                self.assertEqual(history_search.located(key, 'blueberry', 1, None, index)[0], 2)
+
     def test_existing_codex_inventory_is_backfilled_and_archived_threads_leave_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

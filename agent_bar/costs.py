@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .providers import CODEX_ROLLOUT
 from .state import ROOT, atomic_json
 from .usage import KEEP, epoch
 
@@ -20,8 +21,6 @@ BUNDLED = Path(__file__).parent / 'data/prices.json'
 OVERRIDE = Path.home() / '.config/agent-bar/prices.json'
 STATE = 'costs.json'
 DATED = re.compile(r'-\d{8}$')
-# Codex rollout names end in the thread id, optionally followed by a continuation's own id.
-THREAD = re.compile(r'rollout-[\dT-]+-([0-9a-f-]{36})(?:_[0-9a-f-]{36})?\.jsonl$')
 
 
 def load_prices(override=None):
@@ -194,7 +193,7 @@ class Costs:
             except OSError: continue
         sessions = home / '.codex/sessions'
         for path in sessions.glob('*/*/*/rollout-*.jsonl') if sessions.exists() else []:
-            name, match = str(path), THREAD.search(path.name)
+            name, match = str(path), CODEX_ROLLOUT.fullmatch(path.name)
             if not match: continue
             try:
                 if path.stat().st_mtime < now - KEEP and name not in files: continue

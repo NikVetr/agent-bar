@@ -182,7 +182,8 @@ the saved path. You can still search and export the conversation.
 Use the export button in Chats or History to save a Claude or Codex conversation to Downloads and open it. HTML is
 the panel default, laid out as a message thread: your messages on the right and the agent's on the left, each beside a
 badge. You can choose Markdown in **Settings › Dropdown › Export format**. The command-line export uses
-Markdown by default and prints the path without opening the file. Use `agent-bar export <key> [--format html] [--output PATH]`
+Markdown by default and prints the path without opening the file. A shortened Codex ID must match
+exactly one conversation. Use its full ID if several match. Use `agent-bar export <key> [--format html] [--output PATH]`
 to choose the format or destination.
 
 Both exports keep the messages History indexes (your words and the agent’s replies, with their times), omit tool

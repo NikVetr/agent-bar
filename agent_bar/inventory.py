@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import bridge, history_search
-from .providers import UUID, epoch
+from .providers import UUID, codex_rollouts, epoch
 from .state import ROOT, atomic_json
 
 OUTPUT = ROOT / 'inventory.json'
@@ -20,29 +20,37 @@ TIMESTAMP = re.compile(rb'"timestamp":"([^"]+)"')
 CWD = re.compile(rb'"cwd":("(?:[^"\\]|\\.)*")')
 
 
+def replaced(state, stat):
+    return (state.get('inode') != stat.st_ino or stat.st_size < state.get('offset', 0) or
+            (stat.st_size == state.get('size') and stat.st_mtime_ns != state.get('mtime')))
+
+
 def scan(path, state, inspect):
     """Advance a file's totals over the complete lines appended since its last scan."""
     stat = path.stat()
-    if state.get('inode') != stat.st_ino or stat.st_size < state.get('offset', 0):
+    if replaced(state, stat):
         state.clear()
         state.update(inode=stat.st_ino, offset=0, first=0, last=0, active=0, prompts=0)
+    state.update(size=stat.st_size, mtime=stat.st_mtime_ns)
     if stat.st_size == state['offset']: return state
     with path.open('rb') as stream:
         stream.seek(state['offset'])
         for line in stream:
             if not line.endswith(b'\n'): break
             state['offset'] += len(line)
-            match = TIMESTAMP.search(line)
-            at = epoch(match[1].decode()) if match else 0
+            try:
+                match = TIMESTAMP.search(line)
+                at = epoch(match[1].decode()) if match else 0
+                inspect(line, state)
+            except (ValueError, AttributeError, TypeError, KeyError, OverflowError):
+                # A few historical transcripts contain damaged complete lines. Skip just that record,
+                # keeping the count alongside its file offset so refresh reports incomplete coverage.
+                state['invalid_lines'] = state.get('invalid_lines', 0) + 1
+                continue
             if at:
                 if 0 < at - state['last'] <= IDLE: state['active'] += at - state['last']
                 state['first'] = state['first'] or at
                 state['last'] = max(state['last'], at)
-            try: inspect(line, state)
-            except json.JSONDecodeError:
-                # A few historical transcripts contain damaged complete lines. Skip just that record,
-                # keeping the count alongside its file offset so refresh reports incomplete coverage.
-                state['invalid_lines'] = state.get('invalid_lines', 0) + 1
     return state
 
 
@@ -73,16 +81,20 @@ def build(home=None, previous=None, index=None):
     files = (previous or {}).get('files', {})
     result, seen, keys = [], {}, set()
 
-    def read(path, key, inspect):
-        state = files.get(str(path), {})
-        if index is None: return scan(path, state, inspect)
+    def read(paths, key, inspect):
+        states = [files.get(str(path), {}) for path in paths]
+        if index is None: return [scan(path, state, inspect) for path, state in zip(paths, states)]
         keys.add(key)
-        saved = index.execute('SELECT path,inode,offset FROM sources WHERE key=?', (key,)).fetchone()
-        stat = path.stat()
-        if (saved != (str(path), state.get('inode'), state.get('offset')) or state.get('inode') != stat.st_ino
-                or stat.st_size < state.get('offset', 0)):
+        # FTS row order is transcript order. Rebuild this thread if any earlier part changed, or
+        # when the index and inventory disagree. Ordinary appends to the last part stay incremental.
+        saved = index.execute('SELECT path,inode,offset,earlier FROM sources WHERE key=?', (key,)).fetchone()
+        earlier = json.dumps([[str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns]
+                              for path in paths[:-1] for stat in [path.stat()]])
+        last = states[-1]
+        if (saved != (str(paths[-1]), last.get('inode'), last.get('offset'), earlier)
+                or replaced(last, paths[-1].stat()) or not all(states)):
             if saved: index.execute('DELETE FROM messages WHERE key=?', (key,))
-            state = {}
+            states = [{} for path in paths]
         provider = key.split(':', 1)[0]
         insert = index.execute
         def index_line(line, totals):
@@ -92,14 +104,14 @@ def build(home=None, previous=None, index=None):
             if message:
                 if message[0] == 'user' and totals['prompts'] == prompts: totals['prompts'] += 1
                 insert('INSERT INTO messages(key,role,at,body) VALUES(?,?,?,?)', (key, message[0], history_search.stamp(line), message[1]))
-        state = scan(path, state, index_line)
-        index.execute('INSERT OR REPLACE INTO sources(key,path,inode,offset) VALUES(?,?,?,?)',
-                      (key, str(path), state['inode'], state['offset']))
-        return state
+        for path, state in zip(paths, states): scan(path, state, index_line)
+        index.execute('INSERT OR REPLACE INTO sources(key,path,inode,offset,earlier) VALUES(?,?,?,?,?)',
+                      (key, str(paths[-1]), states[-1]['inode'], states[-1]['offset'], earlier))
+        return states
 
     for path in sorted((home / '.claude/projects').glob('*/*.jsonl')):
         if not UUID.fullmatch(path.stem): continue
-        state = read(path, f'claude:{path.stem}', claude_line)
+        [state] = read([path], f'claude:{path.stem}', claude_line)
         seen[str(path)] = state
         if state['prompts'] and state.get('cwd'):
             result.append({'provider': 'claude', 'id': path.stem, 'folder': state['cwd'],
@@ -113,15 +125,21 @@ def build(home=None, previous=None, index=None):
             threads = connection.execute(
                 "SELECT id, coalesce(nullif(name, ''), title), cwd, created_at, updated_at, rollout_path "
                 "FROM threads WHERE archived = 0 AND source NOT LIKE '{%'").fetchall()
+        rollouts = codex_rollouts(home)
         for sid, title, cwd, created, updated, rollout in threads:
-            path = Path(rollout)
-            if not path.exists(): continue
-            state = read(path, f'codex:{sid}', codex_line)
-            seen[str(path)] = state
-            if state['prompts']:
+            paths = rollouts.get(sid) or ([Path(rollout)] if rollout and Path(rollout).is_file() else [])
+            if not paths: continue
+            states = read(paths, f'codex:{sid}', codex_line)
+            seen.update((str(path), state) for path, state in zip(paths, states))
+            prompts = sum(state['prompts'] for state in states)
+            if prompts:
+                active = sum(state['active'] for state in states)
+                for left, right in zip(states, states[1:]):
+                    gap = right['first'] - left['last']
+                    if 0 < gap <= IDLE: active += gap
                 result.append({'provider': 'codex', 'id': sid, 'folder': cwd, 'title': title or sid[:8],
-                               'started': created, 'last': max(updated, state['last']),
-                               'active': round(state['active']), 'prompts': state['prompts']})
+                               'started': created, 'last': max(updated, *(state['last'] for state in states)),
+                               'active': round(active), 'prompts': prompts})
     for row in result:
         row.update(key=f'{row["provider"]}:{row["id"]}', project=Path(row['folder']).name or row['folder'],
                    available=Path(row['folder']).is_dir())

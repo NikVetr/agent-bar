@@ -83,6 +83,8 @@ def initialize(db):
         db.execute('DROP TABLE IF EXISTS messages')
         db.execute('DROP TABLE IF EXISTS sources')
     db.execute('CREATE TABLE IF NOT EXISTS sources (key TEXT PRIMARY KEY, path TEXT, inode INTEGER, offset INTEGER, folder TEXT, title TEXT)')
+    if 'earlier' not in {row[1] for row in db.execute('PRAGMA table_info(sources)')}:
+        db.execute("ALTER TABLE sources ADD COLUMN earlier TEXT DEFAULT '[]'")
     db.execute('CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(key UNINDEXED, role UNINDEXED, at UNINDEXED, body)')
 
 

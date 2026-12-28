@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import bridge, history_search
+from .providers import CODEX_ROLLOUT, codex_rollouts
 from .state import ROOT
 
 CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
@@ -22,16 +23,25 @@ def transcripts(key, home):
     """The transcript files of a saved conversation, oldest first: a Codex thread continued in a later file has
     several."""
     provider, _, ident = key.partition(':')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', ident):
+        raise ValueError('Expected a conversation identifier without patterns or path separators')
     if provider == 'claude':
-        return sorted((home / '.claude/projects').glob(f'*/{ident}.jsonl'))
+        found = list((home / '.claude/projects').glob(f'*/{ident}.jsonl'))
+        if len(found) > 1: raise ValueError(f'Ambiguous Claude conversation {ident}')
+        return found
     if provider == 'codex':
-        found = [path for folder in ['sessions', 'archived_sessions']
-                 for path in (home / '.codex' / folder).glob(f'**/rollout-*-{ident}*.jsonl')]
-        if not found and (database := home / '.codex/state_5.sqlite').exists():
+        threads = codex_rollouts(home)
+        matches = [sid for sid in threads if sid.startswith(ident)]
+        if len(matches) > 1: raise ValueError(f'Ambiguous Codex identifier {ident}, use the full conversation ID')
+        if matches: return threads[matches[0]]
+        database = home / '.codex/state_5.sqlite'
+        if database.exists():
             with contextlib.closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=2)) as connection:
-                row = connection.execute('SELECT rollout_path FROM threads WHERE id = ?', (ident,)).fetchone()
-            found = [Path(row[0])] if row and Path(row[0]).exists() else []
-        return sorted(found, key=lambda path: path.name)
+                row = connection.execute('SELECT rollout_path FROM threads WHERE id=?', (ident,)).fetchone()
+            if row and row[0] and (path := Path(row[0])).is_file():
+                match = CODEX_ROLLOUT.fullmatch(path.name)
+                if not match or match[1] == ident: return [path]
+        return []
     raise ValueError('Only Claude Code and Codex conversations can be exported')
 
 
@@ -43,10 +53,11 @@ def read(key, home):
     for path in paths:
         with path.open('rb') as stream:
             for line in stream:
-                if folder is None and (match := CWD.search(line)): folder = json.loads(f'"{match[1].decode()}"')
-                try: message = history_search.dialogue(line, provider)
-                except ValueError: continue
-                if message: messages.append((*message, history_search.stamp(line)))
+                try:
+                    if folder is None and (match := CWD.search(line)): folder = json.loads(f'"{match[1].decode()}"')
+                    message = history_search.dialogue(line, provider)
+                    if message: messages.append((*message, history_search.stamp(line)))
+                except (ValueError, TypeError, AttributeError): continue
     return messages, folder
 
 
@@ -141,18 +152,22 @@ def export(key, fmt='markdown', output=None, home=None, root=ROOT):
     if not messages: raise ValueError('This conversation has no messages to export')
     title = title_of(key, root) or (messages[0][1].splitlines()[0][:80] if messages[0][0] == 'user' else key)
     target = Path(output).expanduser() if output else downloads(home)
+    base, number = None, 2
     # A path ending in .md or .html names the file; any other names a folder, made if missing.
     if target.suffix.lower() not in ('.md', '.markdown', '.html', '.htm') or target.is_dir():
         slug = re.sub(r'[^\w.-]+', '-', title).strip('-')[:60] or key.split(':')[1][:8]
         target.mkdir(parents=True, exist_ok=True)
         base = target / f'{slug}-{datetime.now().strftime("%Y-%m-%d")}'
-        target, number = base.with_name(base.name + FORMATS[fmt]), 2
-        while target.exists():
-            target, number = base.with_name(f'{base.name}-{number}{FORMATS[fmt]}'), number + 1
-    elif target.exists():
-        raise ValueError(f'{target} already exists')
+        target = base.with_name(base.name + FORMATS[fmt])
     render = markdown if fmt == 'markdown' else page
-    target.write_text(render(title, key, folder, messages))
+    text = render(title, key, folder, messages)
+    while True:
+        try:
+            with target.open('x') as stream: stream.write(text)
+            break
+        except FileExistsError:
+            if base is None: raise ValueError(f'{target} already exists') from None
+            target, number = base.with_name(f'{base.name}-{number}{FORMATS[fmt]}'), number + 1
     return {'ok': True, 'path': str(target), 'messages': len(messages)}
 
 
