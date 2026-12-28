@@ -110,7 +110,7 @@ class Tracker:
         self.snapshot_written, self.snapshot_at = None, 0
         self.collected_at, self.review_since = None, {}
         self.navigation = set()
-        # Queue ids in the monitor's latest snapshot, once read; pruning keeps every listed queue.
+        # Queue IDs and launch times in the monitor's latest snapshot. Pruning keeps every listed queue.
         self.listed, self.pruned_at = None, 0
         # Parsed checklists by path, the per-folder counts in the snapshot, and what checklists.json last held.
         self.checklist_cache, self.checklist_counts, self.checklists_written, self.checklists_at = {}, {}, None, 0
@@ -232,13 +232,19 @@ class Tracker:
             if values:
                 if any(q['id'] in queues and queues[q['id']].get('started') != q['started'] for q in values):
                     tickets.remember_queues(self.root, queues)
+                historical = {}
                 for value in values:
                     value['source'] = source
                     if (value['state'] not in ['COMPLETED', 'FAILED', 'KILLED'] or
                             value['started'] > self.ledger.data['since'] - 86400 or
-                            value['id'] in self.ledger.data['queues']):
+                            value['id'] in queues):
                         self.ledger.queue(value, stamp)
-                self.listed = {value['id'] for value in values}
+                    elif self.listed is None or self.listed.get(value['id']) != value['started']:
+                        # A long run can finish while another monitor is selected.
+                        # Preserve the result for its tickets without surfacing old jobs in the panel.
+                        historical[value['id']] = {**value, 'finished_at': stamp}
+                if historical: tickets.remember_queues(self.root, historical)
+                self.listed = {value['id']: value['started'] for value in values}
                 self.ledger.unlisted(self.listed, stamp)
             if values is not None: self.queue_mtime = stamp
         except FileNotFoundError:

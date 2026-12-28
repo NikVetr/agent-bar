@@ -1376,7 +1376,7 @@ class TrackerTests(unittest.TestCase):
             tracker.rows = [{'key': 'claude:open'}]
             tracker.prune(now)  # Before the monitor's first listing: chats only.
             self.assertEqual(len(ledger.data['queues']), 3)
-            tracker.listed = {'listed'}
+            tracker.listed = {'listed': 0}
             tracker.prune(now)
             self.assertEqual(sorted(ledger.data['queues']), ['listed', 'recent'])
             self.assertEqual(sorted(ledger.data['conversations']), ['claude:fresh', 'claude:open', 'codex:closed'])
@@ -2106,6 +2106,31 @@ class TicketTests(unittest.TestCase):
         for change in [dict(source='beta'), dict(started=11), dict(state='UNLISTED')]:
             self.assertFalse(t.listing(self.root, queues={'q': {**finished, **change}})['open'][0]['ready'])
         self.assertTrue(t.listing(self.root, queues={'q': finished})['open'][0]['ready'])
+
+    def test_long_running_queue_finishes_while_monitor_is_disconnected(self):
+        from agent_bar import service
+        settings = self.root / 'settings.json'
+        (self.root / 'ledger.json').write_text(json.dumps(Ledger().data))
+        tracker = service.Tracker(self.root)
+        def collect(source, state):
+            path = self.root / source / 'queue-progress.tsv'
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+            settings.write_text(json.dumps(dict(scheduler=True, queueSnapshot=str(path))))
+            tracker.settings_stamp = None
+            queue = dict(id='same', started=10, state=state, project='proj', label='report')
+            with unittest.mock.patch.object(service, 'queue_snapshot', return_value=[queue]):
+                tracker.collect()
+        with unittest.mock.patch.object(service, 'SETTINGS', settings), \
+                unittest.mock.patch.object(tracker.providers, 'external', return_value=([], [], [])):
+            collect('alpha', 'RUNNING')
+            self.tickets.add('wait', self.folder, ['queues'], root=self.root)
+            collect('beta', 'COMPLETED')
+            self.assertFalse(self.tickets.listing(self.root)['open'][0]['ready'])
+            collect('alpha', 'COMPLETED')
+            self.assertTrue(self.tickets.listing(self.root)['open'][0]['ready'])
+            collect('beta', 'RUNNING')
+            self.assertTrue(self.tickets.listing(self.root)['open'][0]['ready'])
 
     def test_codex_wait_selects_the_last_exhausted_window_and_rejects_past_resets(self):
         from agent_bar.usage import codex_windows
