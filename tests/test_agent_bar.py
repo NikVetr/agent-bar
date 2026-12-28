@@ -1011,6 +1011,24 @@ class TrackerTests(unittest.TestCase):
             hooks.remove('claude')
             self.assertEqual(json.loads(settings.read_text()), {'model': 'opus', 'hooks': {'Stop': [{'hooks': [mine]}]}})
 
+    def test_hook_health_checks_every_matcher_and_preserves_similar_commands(self):
+        from agent_bar import hooks
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.object(Path, 'home', return_value=Path(home)):
+            settings = hooks.settings('codex')
+            settings.parent.mkdir()
+            observer = hooks.wanted('codex')[0][2]
+            other = {'type': 'command', 'command': 'python -m agent_bar.hook_metrics'}
+            settings.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [observer, other]}],
+                                                     'Removed': [{'hooks': [observer]}],
+                                                     'PreToolUse': [{'matcher': '*', 'hooks': [observer]}]}}))
+            self.assertEqual(hooks.installed('codex'), {'observer': False})
+            hooks.install('codex')
+            self.assertEqual(hooks.installed('codex'), {'observer': True})
+            current = list(hooks.registrations(json.loads(settings.read_text())))
+            self.assertCountEqual(current, hooks.wanted('codex') + [('Stop', None, other)])
+            hooks.remove('codex')
+            self.assertEqual(list(hooks.registrations(json.loads(settings.read_text()))), [('Stop', None, other)])
+
     def test_info_merges_skills_and_reads_instructions(self):
         from agent_bar import info
         with tempfile.TemporaryDirectory() as root:
@@ -1372,6 +1390,20 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(repositories.read([root]), [])
             subprocess.run(['git', 'init', '-q', root], check=True)
             self.assertEqual([repo['top'] for repo in repositories.read([root])], [str(Path(root).resolve())])
+
+    def test_nested_repository_is_discovered_and_forgotten(self):
+        from agent_bar import git
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(git, 'RECHECK', 0):
+            parent = Path(root).resolve()
+            child = parent / 'nested'
+            child.mkdir()
+            subprocess.run(['git', 'init', '-q', parent], check=True)
+            repositories = git.Repositories()
+            self.assertEqual(repositories.top(child), str(parent))
+            subprocess.run(['git', 'init', '-q', child], check=True)
+            self.assertEqual(repositories.top(child), str(child))
+            (child / '.git').rename(child / 'old-git')
+            self.assertEqual(repositories.top(child), str(parent))
 
     def test_background_work_pending_until_notified_stopped_or_due(self):
         def use(id, name, **args):

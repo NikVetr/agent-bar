@@ -2,7 +2,6 @@
 import asyncio
 import json
 import os
-import shlex
 from pathlib import Path
 
 from . import hooks
@@ -13,22 +12,16 @@ def hook_action(handler, kind):
     """Return a display name, declared action and, for our own commands, a known effect."""
     status = handler.get('statusMessage')
     if kind == 'command':
-        command = handler.get('command') or ''
-        if isinstance(handler.get('args'), list):
-            words = [command, *handler['args']]
-        else:
-            try: words = shlex.split(command)
-            except ValueError: words = []
-            if words[:1] == ['exec']: words = words[1:]
+        words = hooks.command_words(handler)
         executable = Path(words[0]).name if words else ''
         python = executable.rstrip('0123456789.') == 'python'
-        if len(words) >= 3 and words[1:3] == ['-m', 'agent_bar.hook'] and python:
-            if words[3:] == ['wait']:
-                return ('Agent Bar message waiter', 'Run agent_bar.hook wait',
-                        'Wakes an idle Claude chat when another agent sends it a message and waking is enabled.')
-            if words[3:] in ([], ['codex']):
-                return ('Agent Bar lifecycle observer', 'Run ' + ' '.join(words[2:]),
-                        'Reports turn and tool events to Agent Bar and surfaces unread agent messages at turn start.')
+        own = hooks.hook_kind(words)
+        if own == 'waiter':
+            return ('Agent Bar message waiter', 'Run agent_bar.hook wait',
+                    'Wakes an idle Claude chat when another agent sends it a message and waking is enabled.')
+        if own == 'observer':
+            return ('Agent Bar lifecycle observer', 'Run ' + ' '.join(words[2:]),
+                    'Reports turn and tool events to Agent Bar and surfaces unread agent messages at turn start.')
         if executable and '=' not in words[0]:
             target = executable
             if (python or executable in ('node', 'bash', 'sh')) and len(words) > 1 and not words[1].startswith('-'):

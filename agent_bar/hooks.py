@@ -37,8 +37,22 @@ def wanted(provider):
     return hooks
 
 
-def ours(hook):
-    return MODULE in hook.get('command', '')
+def command_words(handler):
+    command = handler.get('command')
+    if not isinstance(command, str): return []
+    if isinstance(handler.get('args'), list): return [command, *handler['args']]
+    try: words = shlex.split(command)
+    except ValueError: return []
+    return words[1:] if words[:1] == ['exec'] else words
+
+
+def hook_kind(words):
+    """Match only the Python module and argument lists Agent Bar installs."""
+    if len(words) < 3 or words[1:3] != ['-m', 'agent_bar.hook']: return None
+    if Path(words[0]).name.rstrip('0123456789.') != 'python': return None
+    if words[3:] == ['wait']: return 'waiter'
+    if words[3:] in ([], ['codex']): return 'observer'
+    return None
 
 
 def write(path, data, before):
@@ -53,11 +67,13 @@ def write(path, data, before):
     return True
 
 
-def strip(hooks, keep=lambda hook: False):
+def strip(hooks, keep=lambda event, matcher, hook: False):
     """Drop agent-bar's hooks except those `keep` accepts, and any entries or events left empty."""
     for event in list(hooks):
         for entry in hooks[event]:
-            entry['hooks'] = [hook for hook in entry.get('hooks', []) if not ours(hook) or keep(hook)]
+            entry['hooks'] = [hook for hook in entry.get('hooks', [])
+                              if hook.get('type') != 'command' or not hook_kind(command_words(hook))
+                              or keep(event, entry.get('matcher'), hook)]
         hooks[event] = [entry for entry in hooks[event] if entry['hooks']]
         if not hooks[event]: del hooks[event]
 
@@ -67,12 +83,15 @@ def install(provider):
     data = json.loads(path.read_text()) if path.exists() else {}
     before = json.dumps(data, sort_keys=True)
     hooks = data.setdefault('hooks', {})
-    current = wanted(provider)
-    # Hooks from an earlier installation's interpreter go; this one's stay.
-    strip(hooks, keep=lambda hook: any(hook == wanted_hook for _, _, wanted_hook in current))
-    for event, matcher, hook in current:
+    missing = wanted(provider)
+    def keep(event, matcher, hook):
+        item = event, matcher, hook
+        if item not in missing: return False
+        missing.remove(item)
+        return True
+    strip(hooks, keep)
+    for event, matcher, hook in missing:
         entries = hooks.setdefault(event, [])
-        if any(existing == hook for entry in entries for existing in entry.get('hooks', [])): continue
         entries.append({**({'matcher': matcher} if matcher else {}), 'hooks': [hook]})
     if write(path, data, before): print(f'Installed {provider} hooks in {path}')
 
@@ -104,8 +123,9 @@ def installed(provider, home=None):
     """Which of agent-bar's hooks the provider's settings hold, by kind."""
     try:
         data = json.loads(settings(provider, home).read_text())
-        commands = [hook['command'] for _, _, hook in registrations(data) if isinstance(hook.get('command'), str)]
+        actual = list(registrations(data))
     except (OSError, ValueError): return {}
-    found = {'observer': any(command.endswith(MODULE + (' codex' if provider == 'codex' else '')) for command in commands)}
-    if provider == 'claude': found['waiter'] = any(command.endswith(f'{MODULE} wait') for command in commands)
-    return found
+    required = wanted(provider)
+    kinds = ['observer', 'waiter'] if provider == 'claude' else ['observer']
+    return {kind: all(item in actual for item in required if hook_kind(command_words(item[2])) == kind)
+            for kind in kinds}

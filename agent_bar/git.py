@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 TIMEOUT = 10
-RECHECK = 300  # Seconds before a folder found outside any repository is checked again.
+RECHECK = 300  # Seconds before checking for a newly created or removed repository.
 PULL_EVERY = 300  # Seconds a branch's pull request, once read from GitHub, is shown before it is asked again.
 DIFF_FILES = 8  # Most-changed files listed with a diff summary.
 # Background readers must not take index.lock, which would make an agent's own git command fail.
@@ -144,9 +144,9 @@ class Repositories:
         self.pulls = {}  # (top level, branch) -> (when read, pull request or None, error or None).
 
     def top(self, folder):
-        # A folder outside any repository may become one (git init, or a timeout that passes), so ask again later.
+        # A nested repository can appear or disappear while its parent stays open.
         top, at = self.tops.get(folder, (None, None))
-        if at is None or (top is None and time.time() - at > RECHECK):
+        if at is None or time.time() - at >= RECHECK:
             try: top = git(folder, 'rev-parse', '--show-toplevel').strip() or None
             except (ValueError, OSError, subprocess.TimeoutExpired): top = None
             self.tops[folder] = top, time.time()
