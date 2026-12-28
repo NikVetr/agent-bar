@@ -51,11 +51,11 @@ function fixture() {
 }
 
 test('Continue checks focus before each chord and respects a newer clipboard', async () => {
-    for (const change of ['read', 'chord', 'paste', 'tab', 'clipboard', 'none']) {
+    for (const change of ['idle', 'read', 'chord', 'paste', 'tab', 'clipboard', 'none', 'manual']) {
         const f = fixture();
         const {global, imports} = f.context;
         global.display.focus_window = f.win;
-        global.backend = {get_core_idle_monitor: () => ({get_idletime: () => 1024})};
+        global.backend = {get_core_idle_monitor: () => ({get_idletime: () => change === 'idle' ? 0 : 1024})};
         let clipboard = 'previous';
         const keys = [];
         Object.assign(imports.gi.St, {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({
@@ -72,13 +72,17 @@ test('Continue checks focus before each chord and respects a newer clipboard', a
             if (state) keys.push(key);
         }};
         f.tracker._delay = async ms => {
+            if (change === 'idle' && ms === 100) {
+                global.display.focus_window = null;
+                clipboard = 'new copy';
+            }
             if (change === 'chord' && ms === 40 || change === 'paste' && ms === 50) global.display.focus_window = null;
             if (change === 'tab' && ms === 50) f.win.get_title = () => 'Other tab';
             if (change === 'clipboard' && ms === 50) clipboard = 'new copy';
         };
-        await f.tracker._appendToInput(f.row, 'continue', true);
+        await f.tracker._appendToInput(f.row, 'continue', change !== 'manual');
         assert.equal(keys.includes('V'), change === 'none');
-        assert.equal(clipboard, change === 'clipboard' ? 'new copy' : 'previous');
+        assert.equal(clipboard, change === 'manual' ? 'continue' : ['clipboard', 'idle'].includes(change) ? 'new copy' : 'previous');
     }
 });
 

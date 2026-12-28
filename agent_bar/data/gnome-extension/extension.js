@@ -4535,18 +4535,23 @@ class Tracker {
 
     // Copy the draft and append via Paste only while the original editor still has focus.
     async _appendToInput(row, text, focused) {
+        if (!this._enabled) return;
         const clipboard = St.Clipboard.get_default(), CLIPBOARD = St.ClipboardType.CLIPBOARD;
         const read = () => new Promise(resolve => clipboard.get_text(CLIPBOARD, (_, value) => resolve(value)));
         const win = this._findWindow(this._snapshot.windows.find(w => w.id === row.window), false);
-        const title = win?.get_title();
-        const idle = global.backend.get_core_idle_monitor();
-        for (let i = 0; i < 30 && this._enabled && idle.get_idletime() < 600; i++) await this._delay(100);
-        if (!this._enabled) return;
-        const ready = () => this._enabled && focused && win && global.display.focus_window === win && win.get_title() === title
-            && idle.get_idletime() >= Math.min(500, (GLib.get_monotonic_time() - (this._keysAt || 0)) / 1000 - 30);
-        if (!ready()) {
+        if (!focused || !win) {
             clipboard.set_text(CLIPBOARD, text);
             Main.notify('Agent Bar', `${row.project}: "${text}" is on the clipboard; paste it into the chat's input box`);
+            return;
+        }
+        const title = win.get_title();
+        const idle = global.backend.get_core_idle_monitor();
+        const active = () => this._enabled && global.display.focus_window === win && win.get_title() === title;
+        for (let i = 0; i < 30 && active() && idle.get_idletime() < 600; i++) await this._delay(100);
+        const ready = () => active()
+            && idle.get_idletime() >= Math.min(500, (GLib.get_monotonic_time() - (this._keysAt || 0)) / 1000 - 30);
+        if (!ready()) {
+            if (this._enabled) Main.notify('Agent Bar', `${row.project}: Continue cancelled because the editor or input changed`);
             return;
         }
         const saved = await read();

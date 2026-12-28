@@ -252,8 +252,9 @@ cluster nodes sit inside the same menu actor so they receive input without closi
 the continuation with `codex queue`. For Claude the service returns the text to the panel, which opens the chat
 with `navigate --input`. A virtual keyboard copies any draft, puts the cursor at its end and pastes the continuation
 after a blank line. The panel sends those keys only while the chat’s window has focus and no other input
-has arrived. After a successful paste the panel restores the previous clipboard text. If it can’t safely paste,
-it leaves the continuation on the clipboard for the user.
+has arrived. If the bridge cannot focus the input, the panel copies the continuation for manual pasting.
+Once the input is focused, a change of editor or fresh input cancels the operation. The panel restores the
+previous clipboard text only while it still owns the current text.
 
 The Queues tab also reads the collector's `cluster-status.json`, which the panel already loads for the Cluster tab. A
 queue row joins `scheduler.queues[]` by batch tag (GPU units per job, `running_by_host`, `memory_limit_mib`,
