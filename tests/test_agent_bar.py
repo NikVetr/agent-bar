@@ -1173,10 +1173,18 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.ledger.unread('codex:a', 130), ['Queues finished'])
         self.ledger.data['queue_source'] = 'alpha'
         self.ledger.data['queues'].clear()
-        self.ledger.queue(queue, 180)
+        self.ledger.queue(queue, 180, reconnecting=True)
         self.assertEqual(self.ledger.unread('codex:a', self.ledger.queues_finished()['demo']), [])
         self.ledger.queue(dict(queue, started=200, ended=210), 220)
         self.assertEqual(self.ledger.unread('codex:a', self.ledger.queues_finished()['demo']), ['Queues finished'])
+
+    def test_newly_listed_queue_can_finish_before_an_already_reviewed_one(self):
+        self.ledger.data['queue_source'] = 'alpha'
+        self.ledger.queue(dict(id='a', project='demo', state='RUNNING'), 110)
+        self.ledger.queue(dict(id='a', project='demo', state='COMPLETED', ended=140), 150)
+        self.ledger.acknowledge('codex:a', 151, self.ledger.pending('codex:a', self.ledger.queues_finished()['demo']))
+        self.ledger.queue(dict(id='b', project='demo', state='COMPLETED', ended=135), 160)
+        self.assertEqual(self.ledger.pending('codex:a', self.ledger.queues_finished()['demo']), {'Queues finished': 160})
 
     def test_a_completion_after_activity_is_new_even_without_its_turn_start(self):
         self.ledger.event('claude:a', 'message', 110)

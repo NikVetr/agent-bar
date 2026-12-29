@@ -166,7 +166,7 @@ class Ledger:
     def unread(self, key, queues_at=None):
         return list(self.pending(key, queues_at))
 
-    def queue(self, value, observed):
+    def queue(self, value, observed, *, reconnecting=False):
         previous = self.data['queues'].get(value['id'], {})
         if previous.get('started') != value.get('started'): previous = {}
         finished = previous.get('finished_at')
@@ -179,9 +179,9 @@ class Ledger:
             if finished is not None and previous['state'] != 'UNLISTED' and idle and not changed:
                 value = {**value, 'state': previous['state'], 'ended': previous.get('ended')}
             else: finished = None
-        # A monitor can be disconnected and reselected. An already completed
-        # run has the same end time each time we discover it.
-        elif not previous and value.get('ended'):
+        # On reconnect, rediscovered runs keep their original end time. A
+        # queue newly reported later must still be reviewed even if it ended earlier.
+        elif reconnecting and not previous and value.get('ended'):
             finished = min(observed, value['ended'])
         # A finished queue with new counts (a rerun inside one monitor refresh, or jobs added) has finished again.
         elif finished is None or changed: finished = observed

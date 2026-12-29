@@ -234,13 +234,14 @@ class Tracker:
             if values:
                 if any(q['id'] in queues and queues[q['id']].get('started') != q['started'] for q in values):
                     tickets.remember_queues(self.root, queues)
+                reconnecting = self.listed is None and not queues
                 historical = {}
                 for value in values:
                     value['source'] = source
                     if (value['state'] not in ['COMPLETED', 'FAILED', 'KILLED'] or
                             value['started'] > self.ledger.data['since'] - 86400 or
                             value['id'] in queues):
-                        self.ledger.queue(value, stamp)
+                        self.ledger.queue(value, stamp, reconnecting=reconnecting)
                     elif self.listed is None or self.listed.get(value['id']) != value['started']:
                         # A long run can finish while another monitor is selected.
                         # Preserve the result for its tickets without surfacing old jobs in the panel.
