@@ -86,6 +86,43 @@ test('Continue checks focus before each chord and respects a newer clipboard', a
     }
 });
 
+test('input during Continue collapses the draft selection without pasting or overwriting another copy', async () => {
+    for (const stop of ['selection', 'copy', 'end', 'new copy', 'tab']) {
+        const f = fixture();
+        const {global, imports} = f.context;
+        const {GLib, Clutter, St} = imports.gi;
+        let now = 1e9, last = 0, selected = false, clipboard = 'before';
+        global.display.focus_window = f.win;
+        global.backend = {get_core_idle_monitor: () => ({get_idletime: () => (now - last) / 1000})};
+        Object.assign(GLib, {get_monotonic_time: () => now, uuid_string_random: () => 'marker'});
+        Object.assign(St, {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({
+            get_text: (_, callback) => callback(null, clipboard), set_text: (_, text) => { clipboard = text; },
+        })}});
+        Object.assign(Clutter, {KEY_Control_L: 'Ctrl', KEY_Shift_L: 'Shift', KEY_End: 'End', KEY_Home: 'Home',
+            KEY_c: 'C', KEY_v: 'V', KeyState: {PRESSED: 1, RELEASED: 0}});
+        const keys = [];
+        f.tracker._keyboard = {notify_keyval: (_, key, pressed) => {
+            last = now;
+            if (!pressed || ['Ctrl', 'Shift'].includes(key)) return;
+            keys.push(key);
+            if (key === 'Home') selected = true;
+            if (key === 'End') selected = false;
+            if (key === 'C' && selected) clipboard = 'unsent draft';
+        }};
+        f.tracker._delay = async ms => {
+            now += ms * 1000;
+            if (ms === 40 && stop === ['', '', 'selection', 'copy', 'end'][keys.length]) last = now - 5000;
+            if (ms === 250 && stop === 'new copy') clipboard = 'other';
+            if (stop === 'tab' && keys.length === 2) f.win.get_title = () => 'Another tab';
+        };
+        await f.tracker._appendToInput(f.row, 'continue', true);
+        assert.equal(keys.includes('V'), false, stop);
+        if (stop === 'tab') assert.deepEqual(keys, ['End', 'Home']);
+        else assert.equal(selected, false, stop);
+        assert.equal(clipboard, stop === 'new copy' ? 'other' : 'before', stop);
+    }
+});
+
 test('progress-only queue updates refresh the existing row and worker totals', () => {
     const f = fixture();
     f.context.imports.gi.GLib.markup_escape_text = value => value;

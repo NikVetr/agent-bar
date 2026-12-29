@@ -4562,10 +4562,19 @@ class Tracker {
             if (!ready()) return;
             owned = marker;
             clipboard.set_text(CLIPBOARD, owned);
-            if (!await this._keys(ready, [CTRL, END], [CTRL, SHIFT, HOME], [CTRL, Clutter.KEY_c], [CTRL, END])) return;
+            if (!await this._keys(ready, [CTRL, END], [CTRL, SHIFT, HOME])) return;
+            // A cancelled copy must not leave the next keystroke replacing
+            // the draft. Only collapse the selection in the original editor.
+            const requested = await this._keys(ready, [CTRL, Clutter.KEY_c]);
+            const proceed = requested && ready();
+            if (!await this._keys(active, [CTRL, END]) || !requested) return;
+            const first = await read();
+            if (!active()) return;
+            owned = first;
+            if (!proceed || !ready()) return;
             await this._delay(250);
             const copied = await read();
-            if (!ready()) return;
+            if (!ready() || (first !== marker && copied !== first)) return;
             const draft = copied === marker ? '' : copied || '';
             owned = (!draft.trim() ? '' : draft.endsWith('\n') ? '\n' : '\n\n') + text;
             clipboard.set_text(CLIPBOARD, owned);
