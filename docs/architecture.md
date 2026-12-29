@@ -189,7 +189,8 @@ If the queue API is unavailable, idle chats use the `codex queue` command and bu
 When a queued note's turn starts with nothing unread, the hook says the messages were already read; any
 other turn start clears both markers, since that turn hears of unread messages itself. The snapshot's `messages.stranded` lists the open chats whose
 unread messages wait for the user to start a turn: Codex chats with no note queued, and Claude chats no waiter will
-wake (waking off, or idle with no live waiter left).
+wake (waking off, or idle with no live waiter left). It also flags turns silent for three hours in case the
+collector missed a stop. This warning leaves delivery policy unchanged.
 
 ## Tickets
 

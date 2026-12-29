@@ -25,6 +25,7 @@ RECENT = 40  # Messages the panel lists.
 RECEIVERS = {'claude', 'codex'}  # Providers whose hooks show a recipient its unread messages.
 VSCODE = {'tab', 'codex-sidebar', 'codex-editor'}  # Its own Codex server runs queued messages.
 QUEUED_HOLD = 2 * 3600  # A queued Codex note whose turn has not started in this long no longer counts as pending.
+SILENT_TURN = 3 * 3600  # Warn about possibly missed turn ends without allowing a mid-turn wake.
 
 
 def setting(key, default):
@@ -172,12 +173,15 @@ def number(path):
 def stranded(unread, rows, root=ROOT, now=None):
     """Open chats whose unread messages wait for the user to start a turn there: Codex chats with no queued
     wake-up note pending, and Claude chats no waiter will wake: waking off, or idle with no live waiter left to wake
-    them for their newest message. A Claude chat in a turn gets a waiter when the turn ends."""
+    them for their newest message. Also flag turns that may have ended without a recorded stop."""
     from .hook import WAIT
     now, keys = now or time.time(), []
     for row in rows:
         key = row['key']
         if not unread.get(key) or key in keys or row['provider'] not in RECEIVERS: continue
+        if busy(row) and row.get('state_at') and now - row['state_at'] >= SILENT_TURN:
+            keys.append(key)
+            continue
         if row['provider'] == 'codex' and waking() and codex_pending(key, root): continue
         if row['provider'] == 'claude' and waking():
             if busy(row): continue

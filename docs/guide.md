@@ -234,8 +234,9 @@ Suppose you’ve queued two prompts for Codex and another chat sends it a messag
 that supports the app-server queue API, the inbox notification goes first. The current turn finishes and your two
 prompts keep their order. If the queue was empty, a busy chat can wake after the turn ends to read anything still unread.
 
-In Messages, a sealed envelope means unread mail. Amber means delivery needs a prompt from you. The envelope
-opens once the chat reads its mail.
+In Messages, a sealed envelope means unread mail. Amber means the chat may need a prompt from you.
+This includes a turn with no recorded activity for three hours. Agent Bar leaves that turn uninterrupted.
+The envelope opens once the chat reads its mail.
 
 By default, each chat can send 10 messages an hour and up to 10 to the same recipient between your prompts to
 the **sender**. When a chat reaches either limit, Agent Bar refuses the next message and tells the agent to wait.

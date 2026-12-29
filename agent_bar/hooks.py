@@ -49,7 +49,7 @@ def command_words(handler):
 def hook_kind(words):
     """Match only the Python module and argument lists Agent Bar installs."""
     if len(words) < 3 or words[1:3] != ['-m', 'agent_bar.hook']: return None
-    if Path(words[0]).name.rstrip('0123456789.') != 'python': return None
+    if words[0] != sys.executable and Path(words[0]).name.casefold().rstrip('0123456789.') != 'python': return None
     if words[3:] == ['wait']: return 'waiter'
     if words[3:] in ([], ['codex']): return 'observer'
     return None
@@ -127,5 +127,8 @@ def installed(provider, home=None):
     except (OSError, ValueError): return {}
     required = wanted(provider)
     kinds = ['observer', 'waiter'] if provider == 'claude' else ['observer']
-    return {kind: all(item in actual for item in required if hook_kind(command_words(item[2])) == kind)
-            for kind in kinds}
+    result = {}
+    for kind in kinds:
+        expected = [item for item in required if hook_kind(command_words(item[2])) == kind]
+        result[kind] = bool(expected) and all(item in actual for item in expected)
+    return result

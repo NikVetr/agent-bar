@@ -839,6 +839,23 @@ class TrackerTests(unittest.TestCase):
                 os.utime(messages.wake_files('claude:live', root)[2], (old, old))
                 self.assertEqual(messages.stranded(unread, rows, root), ['codex:c', 'claude:idle', 'claude:live', 'claude:used'])
 
+    def test_silent_turns_flag_unread_messages_without_forcing_a_wake(self):
+        from agent_bar import messages
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(messages, 'SETTINGS', Path(folder) / 'settings'):
+            root = Path(folder)
+            messages.SETTINGS.write_text(json.dumps(dict(wake=True, midturn='urgent')))
+            rows = [dict(key=f'{provider}:a', provider=provider, state='waiting', in_turn=True, state_at=100)
+                    for provider in ('claude', 'codex')]
+            unread = {row['key']: 1 for row in rows}
+            (root / 'snapshot.json').write_text(json.dumps(dict(rows=rows)))
+            deferred = messages.deferred_file('codex:a', root)
+            deferred.write_text('codex:a')
+            self.assertEqual(messages.stranded(unread, rows, root, now=99 + messages.SILENT_TURN), [])
+            self.assertEqual(messages.stranded(unread, rows, root, now=100 + messages.SILENT_TURN), list(unread))
+            self.assertEqual(messages.midturn('claude:a', root), 'urgent')
+            messages.deliver_deferred(root)
+            self.assertTrue(deferred.exists())
+
     def test_no_waiter_holds_a_headless_claude_session_open(self):
         from agent_bar import hook, messages
         with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(messages, 'SETTINGS', Path(root) / 'settings.json'):
@@ -1012,6 +1029,22 @@ class TrackerTests(unittest.TestCase):
             self.assertEqual(len(list(settings.parent.glob('settings.json.before-agent-bar-*'))), 1)
             hooks.remove('claude')
             self.assertEqual(json.loads(settings.read_text()), {'model': 'opus', 'hooks': {'Stop': [{'hooks': [mine]}]}})
+
+    def test_framework_python_hooks_are_detected_and_installed_once(self):
+        from agent_bar import hooks
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.object(Path, 'home', return_value=Path(home)), \
+                unittest.mock.patch.object(sys, 'executable', '/Library/Frameworks/Python.app/Contents/MacOS/Python'):
+            path = hooks.settings('claude')
+            path.parent.mkdir()
+            path.write_text('{}')
+            self.assertEqual(hooks.installed('claude'), {'observer': False, 'waiter': False})
+            hooks.install('claude')
+            hooks.install('claude')
+            self.assertCountEqual(list(hooks.registrations(json.loads(path.read_text()))), hooks.wanted('claude'))
+            self.assertEqual(hooks.installed('claude'), {'observer': True, 'waiter': True})
+            self.assertEqual(hooks.hook_kind(['/old/MacOS/Python', '-m', 'agent_bar.hook']), 'observer')
+            with unittest.mock.patch.object(hooks, 'wanted', return_value=[]):
+                self.assertEqual(hooks.installed('claude'), {'observer': False, 'waiter': False})
 
     def test_hook_health_checks_every_matcher_and_preserves_similar_commands(self):
         from agent_bar import hooks
