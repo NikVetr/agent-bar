@@ -2619,6 +2619,8 @@ class Tracker {
                 this._clusterError = error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ? null : error.message;
             }
             this._renderClusterBar();
+            if (this._button.menu.isOpen && this._view === 'queues' && !this._page)
+                this._updateQueueResources();
             if (this._clusterShown()) {
                 if (this._hostView && !this._cluster?.hosts.some(host => host.id === this._hostView.id))
                     this._toggleHost(this._hostView.id);
@@ -4761,6 +4763,22 @@ class Tracker {
         }
     }
 
+    // Reservations, measured usage and holds arrive independently of progress.
+    _updateQueueResources() {
+        for (const [id, {label, hold, showExtra}] of this._gateRows || []) {
+            const reading = queueResources({id}, this._cluster);
+            const text = reading.facts.join(' · ');
+            if (label.text !== text) {
+                label.text = text;
+                showExtra();
+            }
+            if (hold.text !== (reading.hold || '')) {
+                hold.text = reading.hold || '';
+                hold.visible = !!reading.hold;
+            }
+        }
+    }
+
     _renderQueues(snapshot, query) {
         if (snapshot.scheduler === 'missing') {
             this._renderSchedulerMissing();
@@ -4860,26 +4878,26 @@ class Tracker {
                 box.add_child(progress);
                 // Its resources, then the queues it needs and that need it, at the right.
                 const extra = new St.BoxLayout({style_class: 'tracker-progress-line'});
-                const resources = queueResources(queue, this._cluster);
-                const text = resources.facts.join(' · ');
-                const label = new St.Label({text, style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+                const label = new St.Label({style_class: 'tracker-detail', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
                 label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-                extra.add_child(text ? this._tooltip(label, `${text}\nGPU slots show reserved capacity.`) : label);
+                extra.add_child(this._tooltip(label, () => label.text ? `${label.text}\nGPU slots show reserved capacity.` : ''));
                 const gates = new St.BoxLayout({style_class: 'tracker-queue-gates', y_align: Clutter.ActorAlign.CENTER, visible: false});
-                const widgets = {box: gates, rowNumber, chip, fill, jobs, detail};
+                const hold = new St.Label({style_class: 'tracker-detail tracker-attention', visible: false});
+                const showExtra = () => { extra.visible = !!label.text || gates.visible; };
+                const widgets = {box: gates, rowNumber, chip, fill, jobs, detail, label, hold, showExtra};
                 updateQueueProgress(widgets, queue);
                 this._gateRows.set(queue.id, widgets);
                 extra.add_child(gates);
-                const shown = () => { extra.visible = !!text || gates.visible; };
-                gates.connect('notify::visible', shown);
-                shown();
+                gates.connect('notify::visible', showExtra);
+                showExtra();
                 box.add_child(extra);
-                if (resources.hold) box.add_child(new St.Label({text: resources.hold, style_class: 'tracker-detail tracker-attention'}));
+                box.add_child(hold);
                 item.add_child(box);
                 body.addMenuItem(item);
                 if (entity) body.addMenuItem(editor);
             }
         }
+        this._updateQueueResources();
         this._updateQueueGates();
         if (!groups.length) this._section.addMenuItem(this._item('No matching queues', 'tracker-empty'));
         const pool = described?.pool;

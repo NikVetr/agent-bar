@@ -1175,6 +1175,30 @@ test('git rows summarize the diff and a pull request', () => {
     assert.equal(gitPull({number: 8, state: 'open', draft: true, review: null, checks: null, title: 'WIP'}), 'PR #8 · draft: WIP');
 });
 
+test('cluster updates change resources and holds while the queue row stays open', () => {
+    const {tracker} = fixture();
+    const label = {text: ''}, hold = {text: '', visible: false}, extra = {visible: false};
+    const row = {label, hold, showExtra: () => { extra.visible = !!label.text; }};
+    tracker._gateRows = new Map([['q1', row]]);
+    const job = {tag: 'q1', memory_limit_mib: 2048, blocking_reason: 'smb_high'};
+    tracker._cluster = {updated: Date.now() / 1000, scheduler: {ok: true, queues: [job]}};
+    tracker._updateQueueResources();
+    assert.match(label.text, /2 GiB/);
+    assert.equal(extra.visible, true);
+    assert.equal(hold.visible, true);
+    assert.match(hold.text, /smb_high/);
+    job.memory_limit_mib = 4096;
+    job.blocking_reason = 'none';
+    tracker._updateQueueResources();
+    assert.match(label.text, /4 GiB/);
+    assert.equal(hold.visible, false);
+    tracker._cluster = null;
+    tracker._updateQueueResources();
+    assert.equal(extra.visible, false);
+    assert.equal(label.text, '');
+    assert.equal(tracker._gateRows.get('q1'), row);
+});
+
 test('queue rows show what the scheduler reports: GPU reservations, memory limits, CPU time and shared-drive holds', () => {
     const f = fixture();
     const {queueResources, schedulerExtras} = f.context;
