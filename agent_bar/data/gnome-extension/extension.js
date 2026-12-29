@@ -4571,10 +4571,15 @@ class Tracker {
             const first = await read();
             if (!active()) return;
             owned = first;
-            if (!proceed || !ready()) return;
+            const canPaste = proceed && ready();
+            // A slow editor can publish the selection after cancellation.
+            // Give it the usual copy interval before restoring the clipboard.
+            if (!canPaste && first !== marker) return;
             await this._delay(250);
             const copied = await read();
-            if (!ready() || (first !== marker && copied !== first)) return;
+            if (!active() || (first !== marker && copied !== first)) return;
+            owned = copied;
+            if (!canPaste || !ready()) return;
             const draft = copied === marker ? '' : copied || '';
             owned = (!draft.trim() ? '' : draft.endsWith('\n') ? '\n' : '\n\n') + text;
             clipboard.set_text(CLIPBOARD, owned);

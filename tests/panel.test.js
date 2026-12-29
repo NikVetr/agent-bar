@@ -87,11 +87,11 @@ test('Continue checks focus before each chord and respects a newer clipboard', a
 });
 
 test('input during Continue collapses the draft selection without pasting or overwriting another copy', async () => {
-    for (const stop of ['selection', 'copy', 'end', 'new copy', 'tab']) {
+    for (const stop of ['selection', 'copy', 'slow copy', 'end', 'new copy', 'tab']) {
         const f = fixture();
         const {global, imports} = f.context;
         const {GLib, Clutter, St} = imports.gi;
-        let now = 1e9, last = 0, selected = false, clipboard = 'before';
+        let now = 1e9, last = 0, selected = false, clipboard = 'before', delayed = false;
         global.display.focus_window = f.win;
         global.backend = {get_core_idle_monitor: () => ({get_idletime: () => (now - last) / 1000})};
         Object.assign(GLib, {get_monotonic_time: () => now, uuid_string_random: () => 'marker'});
@@ -107,15 +107,21 @@ test('input during Continue collapses the draft selection without pasting or ove
             keys.push(key);
             if (key === 'Home') selected = true;
             if (key === 'End') selected = false;
-            if (key === 'C' && selected) clipboard = 'unsent draft';
+            if (key === 'C' && selected) {
+                if (stop === 'slow copy') delayed = true;
+                else clipboard = 'unsent draft';
+            }
         }};
         f.tracker._delay = async ms => {
             now += ms * 1000;
-            if (ms === 40 && stop === ['', '', 'selection', 'copy', 'end'][keys.length]) last = now - 5000;
+            if (ms === 40 && (stop === 'slow copy' ? 'copy' : stop) === ['', '', 'selection', 'copy', 'end'][keys.length])
+                last = now - 5000;
+            if (ms === 250 && delayed) { clipboard = 'unsent draft'; delayed = false; }
             if (ms === 250 && stop === 'new copy') clipboard = 'other';
             if (stop === 'tab' && keys.length === 2) f.win.get_title = () => 'Another tab';
         };
         await f.tracker._appendToInput(f.row, 'continue', true);
+        assert.equal(delayed, false);
         assert.equal(keys.includes('V'), false, stop);
         if (stop === 'tab') assert.deepEqual(keys, ['End', 'Home']);
         else assert.equal(selected, false, stop);
