@@ -2107,6 +2107,40 @@ class TicketTests(unittest.TestCase):
             self.assertFalse(t.listing(self.root, queues={'q': {**finished, **change}})['open'][0]['ready'])
         self.assertTrue(t.listing(self.root, queues={'q': finished})['open'][0]['ready'])
 
+    def test_upgrading_queue_waits_preserves_only_legacy_missing_finishes_and_matching_runs(self):
+        from agent_bar import service
+        t = self.tickets
+        ledger = Ledger().data
+        for key, started in [('a', 10), ('b', 20), ('c', 30)]:
+            ledger['queues'][key] = dict(id=key, project='proj', started=started, state='RUNNING', finished_at=None)
+        path = self.root / 'ledger.json'
+        path.write_text(json.dumps(ledger))
+        # A pre-upgrade ticket never captured run IDs. The new CLI does, even
+        # before the old collector has been restarted to supply a monitor path.
+        legacy = t.add('old ticket', self.folder, ['queues'], root=self.root)
+        with contextlib.closing(t.connect(self.root)) as db, db:
+            wait = dict(kind='queues', ids=['a', 'b'], label='two finish')
+            db.execute('UPDATE tickets SET after=? WHERE id=?', (json.dumps([wait]), legacy['id']))
+        for key in ('a', 'b', 'c'):
+            t.add(key, self.folder, ['queue:' + key], root=self.root)
+        del ledger['queues']['a']
+        ledger['queues']['c']['started'] = 31
+        for q in ledger['queues'].values(): q.update(state='COMPLETED', finished_at=time.time())
+        path.write_text(json.dumps(ledger))
+        settings = self.root / 'settings.json'
+        settings.write_text(json.dumps(dict(scheduler=False, queueSnapshot=str(self.root / 'alpha'))))
+        with unittest.mock.patch.object(service, 'SETTINGS', settings):
+            tracker = service.Tracker(self.root)
+            with unittest.mock.patch.object(tracker.providers, 'external', return_value=([], [], [])):
+                tracker.collect()
+                tracker.collect()
+        rows = t.listing(self.root)['open']
+        self.assertEqual([row['ready'] for row in rows], [True, False, True, False])
+        self.assertEqual(rows[2]['after'][0]['runs']['b'], [str(self.root / 'alpha'), 20])
+        self.assertEqual(rows[3]['after'][0]['runs']['c'], [None, 30])
+        self.assertEqual([row['ready'] for row in t.listing(self.root, queues={})['open']],
+                         [True, False, True, False])
+
     def test_long_running_queue_finishes_while_monitor_is_disconnected(self):
         from agent_bar import service
         settings = self.root / 'settings.json'

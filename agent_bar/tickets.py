@@ -297,18 +297,29 @@ def queue_finished(wait, key, queues):
                 and ('runs' not in wait or wait['runs'].get(key) == queue_run(queue)))
 
 
-def remember_queues(root, queues):
+def remember_queues(root, queues, *, upgrading=False):
     """Before discarding monitor evidence, bind legacy waits and retain confirmed finishes with their tickets."""
-    if not queues or not (Path(root) / 'tickets.sqlite').exists(): return
+    if not (queues or upgrading) or not (Path(root) / 'tickets.sqlite').exists(): return
     with closing(connect(root)) as connection, connection:
         rows = connection.execute("SELECT id, after FROM tickets WHERE after LIKE '%queues%'").fetchall()
         for number, original in rows:
             waits = json.loads(original)
             for wait in waits:
                 if wait['kind'] != 'queues': continue
+                legacy = upgrading and 'runs' not in wait
                 if 'runs' not in wait:
                     wait['runs'] = {key: queue_run(queues[key]) for key in wait['ids'] if key in queues}
-                finished = [key for key in wait['ids'] if queue_finished(wait, key, queues)]
+                elif upgrading:
+                    # The new CLI may have captured a launch time from the old
+                    # collector before it knew which monitor supplied the run.
+                    for key, run in wait['runs'].items():
+                        if (run[0] is None and run[1] is not None and key in queues
+                                and queues[key].get('started') == run[1]):
+                            wait['runs'][key] = queue_run(queues[key])
+                # Only the original ID-only contract treated forgotten IDs as
+                # complete. Persist that decision once, even for an empty ledger.
+                finished = [key for key in wait['ids'] if (legacy and key not in queues)
+                            or queue_finished(wait, key, queues)]
                 if finished: wait['finished'] = finished
             updated = json.dumps(waits)
             if updated != original:

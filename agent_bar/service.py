@@ -217,7 +217,7 @@ class Tracker:
         queues = self.ledger.data['queues']
         if 'queue_source' not in self.ledger.data:
             for queue in queues.values(): queue['source'] = source
-            tickets.remember_queues(self.root, queues)
+            tickets.remember_queues(self.root, queues, upgrading=self.state_file.exists())
         elif self.ledger.data['queue_source'] != source:
             tickets.remember_queues(self.root, queues)
             queues.clear()

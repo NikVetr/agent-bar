@@ -199,6 +199,9 @@ subject to the process check below.
 Wait conditions are resolved when the ticket is written. For a quota reset, the service snapshot supplies the
 time. A queue wait captures each outstanding ID, its monitor snapshot path and its launch time. The service
 records confirmed completions on waiting tickets before pruning or switching sources.
+On the first upgrade of a ledger without a monitor path, a wait that stored only queue IDs keeps the old
+completion rule for IDs already forgotten. If the CLI captured a launch time before the collector knew
+its source, the upgrade supplies that source only when the queue ID and launch time still match.
 A wait can also name a time directly or refer to another ticket by number.
 
 Readiness is calculated when tickets are listed. Dates are compared with the clock, queues with the ledger
