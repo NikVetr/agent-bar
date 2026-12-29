@@ -1131,6 +1131,20 @@ class TrackerTests(unittest.TestCase):
         self.ledger.queue({'id': 'q', 'project': 'demo', 'state': 'COMPLETED', 'ended': 100}, 120)
         self.assertEqual((self.ledger.queue_counts(), self.ledger.queues_finished()), ({}, {}))
 
+    def test_rediscovering_a_reviewed_finish_does_not_announce_it_again(self):
+        queue = dict(id='q', project='demo', started=110, state='COMPLETED', ended=130)
+        self.ledger.data['queue_source'] = 'alpha'
+        self.ledger.queue(queue, 150)
+        self.ledger.acknowledge('codex:a', 151, self.ledger.pending('codex:a', self.ledger.queues_finished()['demo']))
+        self.ledger.data['queue_source'] = 'beta'
+        self.assertEqual(self.ledger.unread('codex:a', 130), ['Queues finished'])
+        self.ledger.data['queue_source'] = 'alpha'
+        self.ledger.data['queues'].clear()
+        self.ledger.queue(queue, 180)
+        self.assertEqual(self.ledger.unread('codex:a', self.ledger.queues_finished()['demo']), [])
+        self.ledger.queue(dict(queue, started=200, ended=210), 220)
+        self.assertEqual(self.ledger.unread('codex:a', self.ledger.queues_finished()['demo']), ['Queues finished'])
+
     def test_a_completion_after_activity_is_new_even_without_its_turn_start(self):
         self.ledger.event('claude:a', 'message', 110)
         self.ledger.event('claude:a', 'complete', 120)
@@ -2096,6 +2110,18 @@ class TicketTests(unittest.TestCase):
         with unittest.mock.patch.object(messages, 'send', side_effect=interleave):
             self.assertEqual(t.deliver_due(self.root, 101), [1])
         self.assertIsNone(t.listing(self.root)['open'][0]['taken_by'])
+
+    def test_take_after_mark_started_and_repeat_by_the_same_chat(self):
+        t = self.tickets
+        t.add('task', root=self.root, now=100)
+        t.change(1, 'started', who='user', root=self.root, now=110)
+        t.change(1, 'started', who='claude:a', root=self.root, now=120)
+        claimed = t.listing(self.root)['open'][0]
+        self.assertEqual((claimed['taken_by'], claimed['taken_title']), ('claude:a', 'Agent chat'))
+        self.assertTrue(t.change(1, 'started', who='claude:a', root=self.root, now=130)['ok'])
+        with self.assertRaisesRegex(ValueError, 'another chat'):
+            t.change(1, 'started', who='codex:b', root=self.root, now=140)
+        self.assertEqual(t.listing(self.root)['open'][0], claimed)
 
     def test_queue_wait_needs_the_same_source_and_run_and_a_known_finish(self):
         t = self.tickets

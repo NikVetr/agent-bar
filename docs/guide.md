@@ -280,6 +280,8 @@ confirmed finish from the same monitor and run. If the monitor changes, switch b
 
 Tickets use the agent’s current folder unless you pass `--project`. **Start** prepares the prompt in a new Claude
 Code chat. Use **Copy** to paste it into another chat. Agents use `take` to claim work and `done` to close it.
+A chat can claim a ticket you marked started. Repeating `take` in that chat keeps the original claim.
+Reopen the ticket before assigning it to a different chat.
 The list shows up to 20 recently closed tickets from the past 30 days.
 
 ### Scheduled messages

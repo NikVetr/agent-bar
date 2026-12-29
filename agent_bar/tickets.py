@@ -270,12 +270,16 @@ def change(number, status, note=None, who=None, root=ROOT, now=None):
     now, who = now or time.time(), author(who)
     with closing(connect(root)) as connection, connection:
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute('SELECT status, dispatching FROM tickets WHERE id=?', (number,)).fetchone()
+        row = connection.execute('SELECT status, dispatching, taken_by FROM tickets WHERE id=?', (number,)).fetchone()
         if not row: raise ValueError(f'No ticket #{number}')
         if row['dispatching']: raise ValueError(f'Ticket #{number} delivery is in progress')
         allowed = {'open': {'started', 'done', 'dropped'}, 'started': {'open', 'done', 'dropped'},
                    'done': {'open'}, 'dropped': {'open'}}
-        if status not in allowed[row['status']]:
+        if status == row['status'] == 'started':
+            if row['taken_by'] == who: return {'ok': True, 'id': number, 'status': status}
+            # The panel's Mark started can precede the chat's own claim.
+            if row['taken_by'] != 'user': raise ValueError(f'Ticket #{number} is already started by another chat')
+        elif status not in allowed[row['status']]:
             raise ValueError(f'Ticket #{number} is already {row["status"]}')
         connection.execute('UPDATE tickets SET status=?, status_at=?, revision=revision+1, note=coalesce(?, note),'
                            ' tried_at=NULL, delivery_error=NULL WHERE id=?', (status, now, note, number))

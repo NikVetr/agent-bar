@@ -142,9 +142,13 @@ class Ledger:
         if visible is None:
             row['ack'] = max(row['ack'], cutoff)
             return
-        reviewed = row.setdefault('reviewed', {})
         for reason, at in visible.items():
-            reviewed[reason] = max(reviewed.get(reason, 0), at)
+            if reason == 'Queues finished' and (source := self.data.get('queue_source')):
+                reviewed = row.setdefault('reviewed_queues', {})
+                reviewed[source] = max(reviewed.get(source, 0), at)
+            else:
+                reviewed = row.setdefault('reviewed', {})
+                reviewed[reason] = max(reviewed.get(reason, 0), at)
 
     def pending(self, key, queues_at=None):
         """Unread reasons and when each arrived; queues_at: when this conversation's project last had all its
@@ -155,7 +159,8 @@ class Ledger:
         # background task) is not the one to review: that turn's end is.
         for name in ('Reply finished', 'Turn failed'):
             if name in reasons and reasons[name] < row.get('began', 0): del reasons[name]
-        if queues_at and queues_at > row['ack']: reasons['Queues finished'] = queues_at
+        queue_ack = row.get('reviewed_queues', {}).get(self.data.get('queue_source'), 0)
+        if queues_at and queues_at > max(row['ack'], queue_ack): reasons['Queues finished'] = queues_at
         return {name: at for name, at in reasons.items() if at > row.get('reviewed', {}).get(name, 0)}
 
     def unread(self, key, queues_at=None):
@@ -174,6 +179,10 @@ class Ledger:
             if finished is not None and previous['state'] != 'UNLISTED' and idle and not changed:
                 value = {**value, 'state': previous['state'], 'ended': previous.get('ended')}
             else: finished = None
+        # A monitor can be disconnected and reselected. An already completed
+        # run has the same end time each time we discover it.
+        elif not previous and value.get('ended'):
+            finished = min(observed, value['ended'])
         # A finished queue with new counts (a rerun inside one monitor refresh, or jobs added) has finished again.
         elif finished is None or changed: finished = observed
         self.data['queues'][value['id']] = {**value, 'observed': observed, 'finished_at': finished}

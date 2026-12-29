@@ -221,6 +221,8 @@ class Tracker:
         elif self.ledger.data['queue_source'] != source:
             tickets.remember_queues(self.root, queues)
             queues.clear()
+            # Two monitors can report the same completion time for different jobs.
+            self.review_since = {event: at for event, at in self.review_since.items() if event[1] != 'Queues finished'}
             self.queue_mtime, self.listed, self.tickets_read, self.workflow_result = 0, None, None, None
         self.ledger.data['queue_source'] = source
         self.scheduler_status = 'off' if not self.scheduler else 'on' if self.queue_file.parent.exists() else 'missing'
@@ -628,10 +630,10 @@ class Tracker:
             if command['key'] not in self.ledger.data['conversations']:
                 raise ValueError('Unknown conversation')
             cutoff = min(float(command['cutoff']), time.time())
+            if op == 'focus': await self.focus_mac(command['key'], command['window'])
             visible = None if self.collected_at is None else {
                 reason: at for (key, reason, at), first in self.review_since.items()
                 if key == command['key'] and first <= cutoff}
-            if op == 'focus': await self.focus_mac(command['key'], command['window'])
             self.ledger.acknowledge(command['key'], cutoff, visible)
         elif op == 'save-return':
             if command['window'] not in self.windows: raise ValueError('Unknown window')
